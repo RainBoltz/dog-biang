@@ -1,19 +1,21 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { clone as cloneModel } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { Params } from './config';
 import type { Dog, DogState } from './dog';
 import {
-  addProps,
-  buildExtraClips,
+  activityClips,
+  buildClips,
   buildFidgetClips,
+  COMMON_CLIPS,
+  FALL_STYLES,
   FIDGET_KINDS,
   GETUP_LEN,
-  readRest,
-  type DogProps,
+  LOOK_LEN,
+  type FallStyle,
   type FidgetKind,
 } from './dog_clips';
+import { buildCurtain, buildDog, lookFor, PROP_CLIPS, RIG, setDownFace, type DogRig, type PropName } from './dog_model';
 import { lowSurfaces, type Collider, type Surface, type World } from './world';
 
 const artParam = new URLSearchParams(location.search).get('art');
@@ -24,38 +26,9 @@ export const ART_SHOWCASE = artParam === '1';
 
 // ── 載入 ────────────────────────────────────────────────
 
-/** 沒有指定模型的活動，依出場順序輪流用這幾隻。 */
-const DOG_MODELS = ['dog_base', 'dog_cook', 'dog_read', 'dog_rich', 'dog_peek', 'dog_zoom'];
-
-/** 每個 glb 裡是一組逐節點的 clip，要一起播。 */
-const CLIP_FILES = [
-  'walk',
-  'walk_to_act',
-  'leave',
-  'cook',
-  'peek',
-  'read_music',
-  'dance',
-  'sunbathe',
-  'ko',
-  'fake',
-  'cook_enter',
-  'cook_exit',
-  'peek_enter',
-  'peek_exit',
-  'read_enter',
-  'read_exit',
-  'music',
-  'music_enter',
-  'music_exit',
-  'dance_enter',
-  'dance_exit',
-  'sun_enter',
-  'sun_exit',
-];
-
+/** 要下載的只有場景。狗的模型和動作都是程式產生的（dog_model.ts、dog_clips.ts）。 */
 const SCENE_FILE = 'house_scene';
-const ALL_FILES = [SCENE_FILE, ...DOG_MODELS, ...CLIP_FILES];
+const ALL_FILES = [SCENE_FILE];
 
 /** 載入進度，給開始畫面顯示。 */
 export const artStatus = {
@@ -236,89 +209,29 @@ async function setupScene(world: World, params: Params) {
 
 // ── 狗的模型與動畫 ───────────────────────────────────────
 
-/** 這幾種活動有專屬的狗。 */
-function fixedModel(dog: Dog) {
-  if (dog.activity === 'sun') return 'dog_rich';
-  if (dog.activity === 'peek') return 'dog_peek';
-  if (dog.activity === 'music' || dog.activity === 'read') return 'dog_read';
-  if (dog.activity === 'cook') return 'dog_cook';
-  if (dog.activity === 'toy') return 'dog_zoom';
-  return null;
-}
-
-/**
- * 決定每隻狗用哪個模型。有專屬模型的活動先拿走自己的；
- * 其他的狗輪流挑目前場上最少的那一種，同一種模型才不會擠在一起。
- */
-function assignModels(dogs: Dog[]) {
-  const used = new Map<string, number>(DOG_MODELS.map((m) => [m, 0]));
-  const models: (string | null)[] = dogs.map(fixedModel);
-  for (const m of models) if (m) used.set(m, used.get(m)! + 1);
-  return models.map((m, i) => {
-    if (m) return m;
-    let best = DOG_MODELS[i % DOG_MODELS.length];
-    for (let k = 0; k < DOG_MODELS.length; k++) {
-      const cand = DOG_MODELS[(i + k) % DOG_MODELS.length];
-      if (used.get(cand)! < used.get(best)!) best = cand;
-    }
-    used.set(best, used.get(best)! + 1);
-    return best;
-  });
-}
-
-/** 曬太陽需要的擬人四肢，一般狗模型裡沒有。 */
-const SUN_LIMBS = ['FA0', 'FA1', 'FT2', 'FT3', 'HP0', 'HP1', 'SH2', 'SH3', 'TH2', 'TH3', 'UA0', 'UA1'];
-/** 聽音樂的狗要藏起來的書和眼鏡。 */
-const BOOK_GLASSES_RE = /^(Cover|Page|Glasses|Bridge|Temple)/;
-/** 窗簾零件做在躲貓貓的模型裡，只有躲貓貓才顯示。 */
-const CURTAIN_RE = /^(CurtainPleat|Rod)/;
-
-let clipLibrary: Map<string, THREE.AnimationClip[]> | null = null;
+let clipLibrary: Map<string, THREE.AnimationClip> | null = null;
 let fidgetLibrary: Map<FidgetKind, THREE.AnimationClip> | null = null;
-let loadedModels: Map<string, GLTF> | null = null;
-
-async function loadDogAssets() {
-  const names = [...new Set([...DOG_MODELS, ...CLIP_FILES])];
-  const gltfs = await Promise.all(names.map(loadGltf));
-  loadedModels = new Map(names.map((n, i) => [n, gltfs[i]]));
-
-  const library = new Map<string, THREE.AnimationClip[]>();
-  for (const name of CLIP_FILES) {
-    const clips = loadedModels.get(name)!.animations.map((src) => {
-      const clip = src.clone();
-      // leave 會把狗原地轉 180° 再往前推約 1.2 m。位置和朝向都由遊戲的移動負責
-      // （逃跑方向是隨機的，不一定是背後），所以兩條都拿掉，不然狗會倒退著跑。
-      // 躲貓貓的開始和結束會把狗移進窗簾，那段 Dog.position 要保留。
-      if (name === 'leave') clip.tracks = clip.tracks.filter((t) => !t.name.startsWith('Dog.'));
-      return clip;
-    });
-    library.set(name, clips);
-  }
-  // 美術還沒做的動作用程式補上
-  const rest = readRest(loadedModels.get('dog_base')!.scene);
-  for (const [name, clips] of buildExtraClips(rest)) library.set(name, clips);
-  clipLibrary = library;
-  fidgetLibrary = buildFidgetClips(rest);
-}
 
 let preload: Promise<void> | null = null;
 
-/** 載入美術場景、狗和動畫。只會真的跑一次。 */
+/** 載入美術場景、準備狗的動作。只會真的跑一次。 */
 export function preloadArt(world: World, params: Params) {
   if (!ART_ENABLED) return Promise.resolve();
   preload ??= (async () => {
-    // 先全部開始下載，場景和狗各自失敗不互相影響
-    const dogs = loadDogAssets().then(
-      () => (artStatus.dogsOk = true),
-      (err) => console.warn('art dogs failed', err),
-    );
+    // 場景和狗各自失敗不互相影響
+    try {
+      clipLibrary = buildClips();
+      fidgetLibrary = buildFidgetClips();
+      artStatus.dogsOk = true;
+    } catch (err) {
+      console.warn('art dogs failed', err);
+    }
     try {
       await setupScene(world, params);
       artStatus.sceneOk = true;
     } catch (err) {
       console.warn('art scene failed', err);
     }
-    await dogs;
     artStatus.ready = true;
   })();
   return preload;
@@ -328,29 +241,33 @@ type Phase = '' | 'enter' | 'loop' | 'exit';
 
 interface ArtDog {
   dog: Dog;
-  model: THREE.Object3D;
+  rig: DogRig;
   mixer: THREE.AnimationMixer;
-  actions: Map<string, THREE.AnimationAction[]>;
+  actions: Map<string, THREE.AnimationAction>;
   fidgets: Map<FidgetKind, THREE.AnimationAction>;
-  props: DogProps | null;
+  shadow: THREE.Mesh;
+  /** 這隻狗倒下的樣子。真昏迷、裝昏迷都用同一種。 */
+  fall: FallStyle;
   current: string;
   prev: THREE.Vector3;
   prevState: DogState;
   phase: Phase;
-  /** leave 動作還要播多久。 */
-  leaving: number;
+  /** 正在播活動的結束動作（被嚇到跳起來）。 */
   exiting: boolean;
-  /** 裝昏迷的狗正在睜眼轉頭。 */
+  /** 裝昏迷的狗正在偷溜。 */
+  creeping: boolean;
+  /** 裝昏迷的狗正在睜眼偷看。 */
   looking: boolean;
   wasPeeking: boolean;
   /** 被喊中後彈起來的動畫時間；小於 0 表示沒有。 */
   popT: number;
   popAmp: number;
   fidgetT: number;
+  /** 距離下一次眨眼還有多久；小於 0 表示正在眨。 */
+  blinkT: number;
   /** 這個狀態已經持續多久。 */
   phaseT: number;
   index: number;
-  modelKey: string;
 }
 
 const entries: ArtDog[] = [];
@@ -375,55 +292,53 @@ export async function attachDogs(world: World, dogs: Dog[], params: Params) {
   await preloadArt(world, params);
   // 等載入的時候又開了新的一局：這一批狗已經不在場上了
   if (gen !== generation || !artStatus.dogsOk) return;
-  const models = assignModels(dogs);
   dogs.forEach((dog, index) => {
     try {
-      attachDog(dog, index, models[index]);
+      attachDog(dog, index);
     } catch (err) {
       console.warn('art dog failed', err);
     }
   });
 }
 
-function attachDog(dog: Dog, index: number, key: string) {
-  const model = cloneModel(loadedModels!.get(key)!.scene);
-  model.name = 'artDog';
+let shadowGeo: THREE.BufferGeometry | null = null;
+let shadowMat: THREE.Material | null = null;
+
+/** 腳下一塊淡淡的影子，讓狗看起來是踩在地上的。 */
+function makeShadow() {
+  shadowGeo ??= new THREE.CircleGeometry(0.36, 14).rotateX(-Math.PI / 2);
+  shadowMat ??= new THREE.MeshBasicMaterial({ color: '#3a2a1a', transparent: true, opacity: 0.2, depthWrite: false });
+  const shadow = new THREE.Mesh(shadowGeo, shadowMat);
+  shadow.name = 'DogShadow';
+  shadow.renderOrder = 1;
+  return shadow;
+}
+
+function attachDog(dog: Dog, index: number) {
+  const rig = buildDog(lookFor(dog.activity, index), dog.activity);
   dog.body.visible = false;
   dog.hasArt = true;
-  dog.root.add(model);
+  dog.root.add(rig.root);
   keepOrHideBlockProp(dog);
+  const shadow = makeShadow();
+  dog.root.add(shadow);
 
-  // 窗簾做在躲貓貓的模型裡。別的活動用不到；躲貓貓的要留在窗邊，不能跟著狗跑
-  const curtain: THREE.Object3D[] = [];
-  model.traverse((o) => {
-    if (CURTAIN_RE.test(o.name)) curtain.push(o);
-  });
+  // 躲貓貓的窗簾留在活動點，不跟著狗跑
   const scene = dog.root.parent;
   if (dog.activity === 'peek' && scene) {
-    dog.root.rotation.y = dog.facing;
-    dog.root.updateMatrixWorld(true);
-    for (const part of curtain) {
-      scene.attach(part);
-      roundProps.push(part);
-    }
-  } else {
-    for (const part of curtain) part.visible = false;
+    const curtain = buildCurtain();
+    curtain.position.copy(dog.home);
+    curtain.rotation.y = dog.facing;
+    scene.add(curtain);
+    roundProps.push(curtain);
   }
-  addSunLimbs(model);
-  if (dog.activity === 'music') addHeadphones(model);
-  const props = addProps(model);
 
-  const mixer = new THREE.AnimationMixer(model);
-  const actions = new Map<string, THREE.AnimationAction[]>();
-  for (const [name, clips] of clipLibrary!) {
-    actions.set(
-      name,
-      clips.map((clip) => {
-        const a = mixer.clipAction(clip);
-        a.enabled = true;
-        return a;
-      }),
-    );
+  // 只綁這隻狗用得到的動作（別的活動的道具牠身上沒有）
+  const mixer = new THREE.AnimationMixer(rig.root);
+  const actions = new Map<string, THREE.AnimationAction>();
+  for (const name of [...COMMON_CLIPS, ...activityClips(dog.activity)]) {
+    const clip = clipLibrary!.get(name);
+    if (clip) actions.set(name, mixer.clipAction(clip));
   }
   const fidgets = new Map<FidgetKind, THREE.AnimationAction>();
   for (const [kind, clip] of fidgetLibrary!) {
@@ -434,32 +349,33 @@ function attachDog(dog: Dog, index: number, key: string) {
   }
 
   // 告訴狗的邏輯：這些動作要花多久
-  dog.peekLen = clipLength(actions, 'fake');
+  dog.peekLen = LOOK_LEN;
   dog.getUpHold = GETUP_LEN;
 
   const [lo, hi] = fidgetInterval;
   const e: ArtDog = {
     dog,
-    model,
+    rig,
     mixer,
     actions,
     fidgets,
-    props,
+    shadow,
+    fall: FALL_STYLES[Math.floor(Math.random() * FALL_STYLES.length)],
     current: '',
     prev: dog.pos.clone(),
     prevState: dog.state,
     phase: '',
-    leaving: 0,
     exiting: false,
+    creeping: false,
     looking: false,
     wasPeeking: false,
     popT: -1,
     popAmp: 0,
     // 開局時大家錯開，不要同時做小動作
     fidgetT: Math.min(lo, 3) + Math.random() * hi,
+    blinkT: 1 + Math.random() * 3,
     phaseT: 0,
     index,
-    modelKey: key + '.glb',
   };
   entries.push(e);
   byDog.set(dog, e);
@@ -470,7 +386,7 @@ const roundProps: THREE.Object3D[] = [];
 
 /**
  * 方塊狗的活動道具。美術狗自己有書、鍋鏟這些，所以大多藏起來；
- * 玩具球和院子裡睡覺用的墊子美術沒有做，留在原地當擺設（不跟著狗跑）。
+ * 玩具球和院子裡睡覺用的墊子留在原地當擺設（不跟著狗跑）。
  */
 function keepOrHideBlockProp(dog: Dog) {
   const prop = dog.prop;
@@ -490,98 +406,46 @@ function keepOrHideBlockProp(dog: Dog) {
   prop.visible = false;
 }
 
-/** 聽音樂的狗：藏起書和眼鏡，從 music.glb 把耳機複製到 Head。 */
-function addHeadphones(model: THREE.Object3D) {
-  model.traverse((o) => {
-    if (BOOK_GLASSES_RE.test(o.name)) o.visible = false;
-  });
-  const head = model.getObjectByName('Head');
-  if (!head || head.getObjectByName('Headphones')) return;
-  const src = loadedModels!.get('music')!.scene.getObjectByName('Headphones');
-  if (src) head.add(src.clone(true));
-}
-
-/** 從 sunbathe.glb 把曬太陽的四肢複製到 Body。平常縮放為 0，由動畫決定何時出現。 */
-function addSunLimbs(model: THREE.Object3D) {
-  const body = model.getObjectByName('Body');
-  if (!body || body.getObjectByName('UA0')) return;
-  const src = loadedModels!.get('sunbathe')!.scene;
-  for (const name of SUN_LIMBS) {
-    const limb = src.getObjectByName(name);
-    if (!limb) continue;
-    const copy = limb.clone(true);
-    copy.scale.set(0, 0, 0);
-    body.add(copy);
-  }
-}
-
 interface ActivityClips {
   enter?: string;
   loop: string;
   exit?: string;
 }
 
-const ACTIVITY_CLIPS: Record<string, ActivityClips> = {
-  cook: { enter: 'cook_enter', loop: 'cook', exit: 'cook_exit' },
-  read: { enter: 'read_enter', loop: 'read_music', exit: 'read_exit' },
-  // 玩玩具的活動接到跳舞
-  toy: { enter: 'dance_enter', loop: 'dance', exit: 'dance_exit' },
-  sun: { enter: 'sun_enter', loop: 'sunbathe', exit: 'sun_exit' },
-  peek: { enter: 'peek_enter', loop: 'peek', exit: 'peek_exit' },
-  // 循環必須是 music，不要用 read_music
-  music: { enter: 'music_enter', loop: 'music', exit: 'music_exit' },
-  sleep: { enter: 'sleep_enter', loop: 'sleep', exit: 'sleep_exit' },
-  toilet: { enter: 'toilet_enter', loop: 'toilet', exit: 'toilet_exit' },
-  tv: { enter: 'tv_enter', loop: 'tv', exit: 'tv_exit' },
-};
 /** 被嚇跑過的狗安定下來後不再做原本的活動，只會緊張地張望。 */
 const NERVOUS: ActivityClips = { loop: 'nervous' };
 
-function clipsFor(dog: Dog): ActivityClips | null {
+function clipsFor(e: ArtDog): ActivityClips | null {
+  const dog = e.dog;
   if (dog.displaced) return NERVOUS;
-  return ACTIVITY_CLIPS[dog.activity] ?? null;
+  // 循環動作的名稱就是活動名稱；music 就是 music，不和看書共用
+  if (!e.actions.has(dog.activity)) return null;
+  return { enter: dog.activity + '_enter', loop: dog.activity, exit: dog.activity + '_exit' };
 }
 
-/** 曬太陽的動作自己會把狗抬到躺椅上，不用再墊高。 */
-const SELF_LIFTED = new Set(['sun_enter', 'sunbathe', 'sun_exit']);
-/** 結束動作播完時，模型比狗的實際位置往前多少（公尺）。之後要把位置接上。 */
-const EXIT_FORWARD: Record<string, number> = { sun_exit: 1.75 };
-
 const FADE = 0.16;
-const LEAVE_LEN = 1.27;
 
-function clipLength(actions: Map<string, THREE.AnimationAction[]>, name: string) {
-  const acts = actions.get(name) || [];
-  return acts.length ? Math.max(...acts.map((a) => a.getClip().duration)) : 0;
+function clipLength(e: ArtDog, name: string) {
+  return e.actions.get(name)?.getClip().duration ?? 0;
 }
 
 function clipDone(e: ArtDog, name: string) {
-  const acts = e.actions.get(name) || [];
-  if (!acts.length) return true;
-  const dur = Math.max(...acts.map((a) => a.getClip().duration));
-  return acts.some((a) => a.time >= dur - 0.03) || acts.every((a) => !a.isRunning());
-}
-
-/** 把一組 clip 停在第一格。 */
-function holdAtStart(e: ArtDog, name: string) {
-  for (const a of e.actions.get(name) || []) {
-    a.paused = true;
-    a.time = 0;
-  }
+  const a = e.actions.get(name);
+  if (!a) return true;
+  return a.time >= a.getClip().duration - 0.03 || !a.isRunning();
 }
 
 /** 換動作。fade 秒內從上一個動作過渡過來。 */
 function play(e: ArtDog, name: string, loop: boolean, fade = FADE, speed = 1) {
   if (e.current === name) return;
-  for (const [key, acts] of e.actions) {
-    if (key === name) continue;
-    for (const a of acts) {
-      if (!a.enabled || (!a.isRunning() && !a.paused)) continue;
-      if (fade > 0) a.fadeOut(fade);
-      else a.stop();
-    }
+  for (const [key, a] of e.actions) {
+    if (key === name || key.startsWith('look_')) continue;
+    if (!a.enabled || (!a.isRunning() && !a.paused)) continue;
+    if (fade > 0) a.fadeOut(fade);
+    else a.stop();
   }
-  for (const a of e.actions.get(name) || []) {
+  const a = e.actions.get(name);
+  if (a) {
     a.reset();
     a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
     a.clampWhenFinished = !loop;
@@ -636,104 +500,84 @@ function updateDog(e: ArtDog, dt: number) {
   if (dog.isDown && !wasDown) startPop(e, 0.34);
   else if (dog.state === 'ko' && e.prevState === 'fake') startPop(e, 0.16);
 
-  if (dog.state === 'ko') {
-    // 真昏迷：播 ko 一次並停在最後姿勢
-    play(e, 'ko', false, 0.1);
-    e.looking = false;
-    setPhase(e, '');
-  } else if (dog.state === 'fake') {
-    // 裝昏迷：停在 fake 的起始姿勢，偷看時播一次睜眼轉頭
-    if (e.prevState !== 'fake') {
+  const look = e.actions.get('look_' + e.fall);
+  if (dog.isDown) {
+    // 真昏迷和裝昏迷倒下的動作完全一樣：播一次，停在最後的姿勢
+    if (!wasDown) {
+      play(e, 'ko_' + e.fall, false, 0.08);
+      setPhase(e, '');
       e.looking = false;
       e.wasPeeking = false;
-      play(e, 'fake', false, 0.1);
-      holdAtStart(e, 'fake');
-      setPhase(e, '');
     }
-    const peeking = dog.peeking > 0;
+    // 裝昏迷的狗偷看：抬頭、睜開一隻眼睛
+    const peeking = dog.state === 'fake' && dog.peeking > 0;
     if (peeking && !e.wasPeeking) {
       e.looking = true;
-      for (const a of e.actions.get('fake') || []) {
-        a.paused = false;
-        a.time = 0;
-        a.play();
-      }
+      look?.reset().setLoop(THREE.LoopOnce, 1).play();
     } else if (!peeking && e.looking) {
       e.looking = false;
-      holdAtStart(e, 'fake');
+      look?.fadeOut(0.15);
     }
     e.wasPeeking = peeking;
   } else {
+    if (wasDown) {
+      e.looking = false;
+      e.wasPeeking = false;
+      look?.stop();
+    }
     updateActive(e, dog, dt, moved);
   }
 
   e.prevState = dog.state;
   // 下一次被嚇到時，結束動作要播多久
-  const clips = clipsFor(dog);
-  dog.exitHold = dog.state === 'idle' && clips?.exit && (e.phase === 'enter' || e.phase === 'loop') ? clipLength(e.actions, clips.exit) : 0;
+  const clips = clipsFor(e);
+  dog.exitHold = dog.state === 'idle' && clips?.exit && (e.phase === 'enter' || e.phase === 'loop') ? clipLength(e, clips.exit) : 0;
 
   e.mixer.update(dt);
   applyTransform(e, dt);
+  updateFace(e, dt);
   updateProps(e);
 }
 
-/** 活著的狗：走過去 → 開始 → 循環 → 結束 → 離開。 */
+/** 活著的狗：走過去 → 開始 → 循環 → 被嚇到跳起來 → 逃跑。 */
 function updateActive(e: ArtDog, dog: Dog, dt: number, moved: boolean) {
-  const clips = clipsFor(dog);
+  const clips = clipsFor(e);
   const atHome = dog.home.distanceTo(dog.pos) <= 0.45;
 
   if (dog.state === 'flee' && e.prevState === 'idle') {
-    // 正在做活動時被嚇到：先播該活動的結束動作，再離開
-    if (clips?.exit && (e.phase === 'enter' || e.phase === 'loop')) {
-      e.exiting = true;
-      setPhase(e, 'exit');
-      e.leaving = 0;
-    } else {
-      e.exiting = false;
-      e.leaving = LEAVE_LEN;
-      setPhase(e, '');
-    }
+    // 正在做活動時被嚇到：先播該活動的結束動作，再逃跑
+    e.creeping = false;
+    e.exiting = !!clips?.exit && (e.phase === 'enter' || e.phase === 'loop');
+    setPhase(e, e.exiting ? 'exit' : '');
   } else if (dog.state === 'flee' && e.prevState === 'fake') {
     // 裝昏迷的狗爬起來溜走
+    e.creeping = true;
     e.exiting = false;
-    e.leaving = 0;
     setPhase(e, '');
   }
-  if (dog.state !== 'flee') e.exiting = false;
+  if (dog.state !== 'flee') {
+    e.exiting = false;
+    e.creeping = false;
+  }
 
   if (dog.state === 'flee' && e.exiting && clips?.exit) {
     play(e, clips.exit, false);
     if (dog.holdT <= 0 || clipDone(e, clips.exit)) {
-      // 結束動作把模型帶到別的地方（曬太陽是從躺椅跳下來）：把狗的位置接上去
-      const forward = EXIT_FORWARD[clips.exit];
-      if (forward) {
-        dog.pos.x += Math.sin(dog.facing) * forward;
-        dog.pos.z += Math.cos(dog.facing) * forward;
-        e.prev.copy(dog.pos);
-      }
       dog.holdT = 0;
       e.exiting = false;
       setPhase(e, '');
-      e.leaving = LEAVE_LEN;
-      play(e, 'leave', false, 0);
+      play(e, 'run', true, 0.1);
     }
     return;
   }
 
   if (dog.state === 'flee') {
-    if (dog.holdT > 0) {
-      // 還在原地爬起來
-      play(e, 'walk', true, GETUP_LEN * 0.8, 1.5);
-    } else if (e.leaving > 0) {
-      play(e, 'leave', false);
-      e.leaving -= dt;
-    } else {
-      play(e, 'walk', true, FADE, 1.5);
-    }
+    // 偷溜的狗踮著腳尖走；holdT 還沒歸零時是在原地爬起來
+    if (e.creeping) play(e, 'creep', true, dog.holdT > 0 ? GETUP_LEN * 0.8 : FADE);
+    else play(e, 'run', true);
     setPhase(e, '');
     return;
   }
-  e.leaving = 0;
 
   if (dog.state === 'pant') {
     play(e, 'pant', true, 0.2);
@@ -743,7 +587,7 @@ function updateActive(e: ArtDog, dog: Dog, dt: number, moved: boolean) {
 
   // idle
   if (moved || !atHome) {
-    play(e, 'walk_to_act', true);
+    play(e, 'walk', true);
     setPhase(e, '');
     return;
   }
@@ -780,7 +624,7 @@ function updateActive(e: ArtDog, dog: Dog, dt: number, moved: boolean) {
 /** 模型相對狗的位置：站在家具上要墊高，被喊中時彈一下。 */
 function applyTransform(e: ArtDog, dt: number) {
   const dog = e.dog;
-  let y = SELF_LIFTED.has(e.current) ? 0 : dog.lift;
+  let y = dog.lift;
   let squash = 0;
   if (e.popT >= 0) {
     e.popT += dt;
@@ -797,23 +641,53 @@ function applyTransform(e: ArtDog, dt: number) {
       e.popT = -1;
     }
   }
-  e.model.position.set(0, y, 0);
-  e.model.rotation.set(0, 0, 0);
-  e.model.scale.set(1 + squash * 0.6, 1 - squash, 1 + squash * 0.6);
+  const root = e.rig.root;
+  root.position.set(0, y, 0);
+  root.rotation.set(0, 0, 0);
+  root.scale.set(1 + squash * 0.6, 1 - squash, 1 + squash * 0.6);
+
+  // 影子留在腳下的平面上，跟著身體走（躲貓貓、躺椅上身體不在正中間）；倒下時攤大一點
+  e.rig.belly.getWorldPosition(shadowAt);
+  dog.root.worldToLocal(shadowAt);
+  const wide = dog.isDown ? 1.35 : 1;
+  e.shadow.position.set(shadowAt.x, dog.lift + 0.015, shadowAt.z);
+  e.shadow.scale.set(wide, 1, wide * 1.15);
+}
+
+const shadowAt = new THREE.Vector3();
+
+/** 表情：昏迷時是 ✕ 眼，裝昏迷偷看時睜開一隻；平常偶爾眨眼。動畫更新之後才蓋上去。 */
+function updateFace(e: ArtDog, dt: number) {
+  const dog = e.dog;
+  const rig = e.rig;
+  const down = dog.isDown;
+  // 側躺時朝上的是 -x 那一隻眼睛
+  const peekEye = down && e.looking;
+  setDownFace(rig, down, peekEye);
+  rig.tongue.visible = rig.tongue.scale.x > 0.3;
+
+  if (down) return;
+  e.blinkT -= dt;
+  if (e.blinkT < -0.11) e.blinkT = 1.8 + Math.random() * 3.5;
+  if (e.blinkT < 0) {
+    // 眼睛本來就瞇著或瞪大時不眨
+    for (const eye of rig.eyes) {
+      const k = eye.scale.y / RIG.eyeScale.y;
+      if (k > 0.85 && k < 1.1) eye.scale.y *= 0.12;
+    }
+  }
 }
 
 function updateProps(e: ArtDog) {
-  if (!e.props) return;
   const c = e.current;
-  e.props.newspaper.visible = c === 'toilet' || c === 'toilet_enter';
-  e.props.remote.visible = c === 'tv' || c === 'tv_enter';
-  const snoring = c === 'sleep';
-  e.props.bubble.visible = snoring;
-  if (snoring) {
+  for (const [name, prop] of Object.entries(e.rig.props)) {
+    prop.visible = PROP_CLIPS[name as PropName].includes(c);
+  }
+  const bubble = e.rig.props.SnoreBubble;
+  if (bubble?.visible) {
     // 鼻涕泡泡：跟著呼吸慢慢吹大，破掉再重來
     const u = (e.phaseT % 3) / 3;
-    const s = u < 0.9 ? 0.25 + 1.1 * u : 0.01;
-    e.props.bubble.scale.setScalar(s);
+    bubble.scale.setScalar(u < 0.9 ? 0.25 + 1.1 * u : 0.01);
   }
 }
 
@@ -851,7 +725,7 @@ function updateTv(dt: number, watched: boolean) {
 export function artClipOf(dog: Dog): { clip: string; phase: Phase; time: number } | null {
   const e = byDog.get(dog);
   if (!e) return null;
-  const action = e.actions.get(e.current)?.[0];
+  const action = e.actions.get(e.current);
   return { clip: e.current, phase: e.phase, time: action ? action.time : 0 };
 }
 
@@ -863,6 +737,8 @@ export function artClipOf(dog: Dog): { clip: string; phase: Phase; time: number 
     activity: e.dog.activity,
     clip: e.current,
     phase: e.phase,
-    model: e.modelKey,
+    coat: e.rig.look.coat,
+    outfit: e.rig.look.outfit,
+    fall: e.fall,
     looking: e.looking,
   }));

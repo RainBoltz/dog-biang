@@ -67,6 +67,11 @@ async function open(query = '', overrides = {}) {
     if (m.type() === 'error') errors.push(m.text());
   });
   page.on('requestfailed', (r) => errors.push('request failed: ' + r.url()));
+  const glbs = [];
+  page.on('request', (q) => {
+    if (q.url().endsWith('.glb')) glbs.push(q.url().split('/').pop());
+  });
+  page.glbs = glbs;
   await page.route('**/params.json', async (route) => {
     const res = await route.fetch();
     await route.fulfill({ response: res, json: { ...(await res.json()), ...overrides } });
@@ -109,9 +114,15 @@ async function start(page) {
     };
     /** 走到狗旁邊看著牠。 */
     T.approach = (d, dist = 2.5) => {
-      const p = T.spotNear(d, dist);
-      if (p) T.face(p, d);
-      return !!p;
+      // 狗在很窄的地方時（廁所、牆角），這個距離可能沒有站得住又看得到牠的位置：換幾個距離再試
+      for (const r of [dist, dist * 0.75, dist * 0.55, dist * 1.3, dist * 1.6]) {
+        const p = T.spotNear(d, r);
+        if (p) {
+          T.face(p, d);
+          return true;
+        }
+      }
+      throw new Error(`找不到可以站著看 ${d.activity} 狗的位置`);
     };
     T.ko = () => g.dogObjs.filter((d) => d.state === 'ko').length;
     /** 像玩家一樣走路：每步 5 cm，會被牆和家具擋住。回傳最後的位置。 */
@@ -314,8 +325,20 @@ console.log('開槍、命中、計分');
   // 只看得到已經昏迷的狗時開槍，算空喊
   r = await page.evaluate(() => {
     const g = window.__game;
-    const d = g.dogObjs.find((o) => o.state === 'ko');
-    const p = T.spotNear(d, 0.9) || T.spotNear(d, 1.4);
+    // 有的狗倒在很窄的地方：每隻昏迷的狗、每個距離都試，找一個站得住又看得到牠的位置
+    let d = null;
+    let p = null;
+    for (const o of g.dogObjs.filter((o) => o.state === 'ko')) {
+      for (const dist of [0.9, 1.4, 1.9, 2.4, 3, 3.6]) {
+        p = T.spotNear(o, dist);
+        if (p) break;
+      }
+      if (p) {
+        d = o;
+        break;
+      }
+    }
+    if (!p) return { same: false };
     T.face(p, d);
     g.advance(0.7);
     const before = { misses: g.misses, states: g.dogObjs.map((o) => o.state).join() };
@@ -406,7 +429,7 @@ console.log('狗的反應');
     g.advance(0.05);
     return window.__artClips().find((c) => c.id === d.id).clip;
   });
-  check('被喊中直接倒地，不等結束動作', r === 'ko', `動作 ${r}`);
+  check('被喊中直接倒地，不等結束動作', /^ko_(side|back)$/.test(r), `動作 ${r}`);
 
   // 裝昏迷的狗爬走
   await newRound(page);
@@ -639,11 +662,11 @@ console.log('其他模式');
     const model = d.root.getObjectByName('artDog');
     let bookVisible = false;
     model.traverse((o) => {
-      if (/^(Cover|Page|Glasses)/.test(o.name) && o.visible) bookVisible = true;
+      if (/^(Book|Glasses)/.test(o.name) && o.visible) bookVisible = true;
     });
-    return { clip: music.clip, headphones: !!model.getObjectByName('Headphones'), bookVisible };
+    return { clip: music.clip, outfit: music.outfit, bookVisible };
   });
-  check('聽音樂的狗戴耳機、不拿書，循環是 music', r.clip === 'music' && r.headphones && !r.bookVisible, JSON.stringify(r));
+  check('聽音樂的狗戴耳機、不拿書，循環是 music', r.clip === 'music' && r.outfit === 'music' && !r.bookVisible, JSON.stringify(r));
   check('?art=1 沒有執行錯誤', page.errors.length === 0, page.errors.slice(0, 3).join(' | '));
   await page.close();
 
@@ -674,6 +697,122 @@ console.log('其他模式');
     return d.state;
   });
   check('dog_flee_on_sight 打開後，狗看到玩家就逃（預設關閉）', r === 'flee', `狀態 ${r}`);
+  await page.close();
+}
+
+// ── 8. 狗的模型與表情 ────────────────────────────────────
+
+console.log('狗的模型與表情');
+{
+  const page = await open('?art=1');
+  const requested = page.glbs;
+  await start(page);
+  await newRound(page);
+
+  let r = await page.evaluate(() => {
+    const g = window.__game;
+    const need = ['Dog', 'Body', 'Head', 'Crown', 'Leg0', 'Leg1', 'Leg2', 'Leg3', 'Tail', 'EarL', 'EarR', 'EyeL', 'EyeR', 'EyeXL', 'EyeXR', 'Tongue'];
+    const missing = [];
+    let tris = 0;
+    let meshes = 0;
+    for (const d of g.dogObjs) {
+      const model = d.root.getObjectByName('artDog');
+      for (const n of need) if (!model || !model.getObjectByName(n)) missing.push(d.activity + ':' + n);
+      model?.traverse((o) => {
+        if (!o.isMesh) return;
+        meshes++;
+        tris += o.geometry.attributes.position.count / 3;
+      });
+    }
+    const outfits = Object.fromEntries(window.__artClips().map((c) => [c.activity, c.outfit]));
+    const coats = new Set(window.__artClips().map((c) => c.coat));
+    // 站在院子中間往屋子看，量一次整個畫面的 draw call
+    g.setView(0, 14, 0, -0.1);
+    g.advance(0.02);
+    g.renderer.render(g.world.scene, g.camera);
+    return { missing, tris: Math.round(tris / g.dogObjs.length), meshes: Math.round(meshes / g.dogObjs.length), outfits, coats: coats.size, calls: g.renderer.info.render.calls };
+  });
+  check('每隻狗都有動畫要用的全部節點', r.missing.length === 0, r.missing.join(' '));
+  check('低面數：每隻狗不到 3000 個三角形、20 個網格以內', r.tris < 3000 && r.meshes <= 20, `${r.tris} 個三角形／${r.meshes} 個網格`);
+  check(
+    '活動有對應的裝扮（墨鏡金鍊、耳機）',
+    r.outfits.sun === 'rich' && r.outfits.music === 'music' && (!r.outfits.cook || r.outfits.cook === 'cook') && (!r.outfits.read || r.outfits.read === 'read'),
+    JSON.stringify(r.outfits),
+  );
+  check('場上有不只一種毛色', r.coats >= 2, `${r.coats} 種`);
+  check('整個畫面的 draw call 在 260 以內', r.calls > 0 && r.calls <= 260, `${r.calls}`);
+  check('只下載場景，不再下載舊的狗模型和動作檔', requested.length === 1 && requested[0] === 'house_scene.glb', requested.join(','));
+
+  // 真昏迷和裝昏迷：一樣的倒法、一樣的 ✕ 眼；偷看時才睜開一隻眼睛
+  r = await page.evaluate(() => {
+    const g = window.__game;
+    const face = (d) => {
+      const m = d.root.getObjectByName('artDog');
+      const vis = (n) => m.getObjectByName(n).visible;
+      return { x: [vis('EyeXL'), vis('EyeXR')], eye: [vis('EyeL'), vis('EyeR')], tongue: vis('Tongue') };
+    };
+    const clipOf = (d) => window.__artClips().find((c) => c.id === d.id);
+    const real = g.dogObjs.find((d) => !d.faker);
+    const faker = g.dogObjs.find((d) => d.faker);
+    const out = { before: face(real) };
+    // 站在裝昏迷的狗旁邊看著牠，牠才不會爬走
+    T.approach(faker, 2.2);
+    real.hit();
+    faker.hit();
+    for (let t = 0; t < 1.6; t += 0.1) {
+      g.advance(0.1);
+      T.face(g.player, faker);
+    }
+    out.real = { state: real.state, clip: clipOf(real).clip, fall: clipOf(real).fall, ...face(real) };
+    out.fake = { state: faker.state, clip: clipOf(faker).clip, fall: clipOf(faker).fall, ...face(faker) };
+    // 繼續看著，等牠偷看
+    out.peek = null;
+    for (let t = 0; t < 8 && !out.peek; t += 0.1) {
+      g.advance(0.1);
+      T.face(g.player, faker);
+      if (faker.peeking > 0.5) out.peek = face(faker);
+    }
+    for (let t = 0; t < 3.5 && faker.peeking > 0; t += 0.1) {
+      g.advance(0.1);
+      T.face(g.player, faker);
+    }
+    g.advance(0.3);
+    out.after = { state: faker.state, ...face(faker) };
+    return out;
+  });
+  const downFace = (f) => f.x[0] && f.x[1] && !f.eye[0] && !f.eye[1] && f.tongue;
+  check('平常是正常的眼睛，沒有 ✕', r.before.eye[0] && r.before.eye[1] && !r.before.x[0] && !r.before.x[1]);
+  check('真昏迷：倒下、✕ 眼、吐舌頭', r.real.state === 'ko' && r.real.clip === 'ko_' + r.real.fall && downFace(r.real), JSON.stringify(r.real));
+  check('裝昏迷倒下時看起來和真昏迷一樣', r.fake.state === 'fake' && r.fake.clip === 'ko_' + r.fake.fall && downFace(r.fake), JSON.stringify(r.fake));
+  check('偷看時只睜開一隻眼睛', !!r.peek && r.peek.eye[0] && !r.peek.eye[1] && !r.peek.x[0] && r.peek.x[1], JSON.stringify(r.peek));
+  check('看完又變回 ✕ 眼', r.after.state === 'fake' && downFace(r.after), JSON.stringify(r.after));
+
+  // 偷溜和逃跑用不同的動作
+  r = await page.evaluate(() => {
+    const g = window.__game;
+    const clipOf = (d) => window.__artClips().find((c) => c.id === d.id).clip;
+    const faker = g.dogObjs.find((d) => d.state === 'fake');
+    const p = T.spotNear(faker, 8) || { x: faker.pos.x + 8, z: faker.pos.z };
+    const out = {};
+    for (let t = 0; t < 6 && faker.state === 'fake'; t += 0.1) {
+      g.setView(p.x, p.z, 0, 0);
+      g.advance(0.1);
+    }
+    // 爬起來的那一下過了之後、還在溜的時候取樣
+    out.creep = `${faker.state}/${clipOf(faker)}`;
+    for (let t = 0; t < 1.2 && faker.state === 'flee' && out.creep !== 'flee/creep'; t += 0.05) {
+      g.advance(0.05);
+      if (faker.state === 'flee') out.creep = `${faker.state}/${clipOf(faker)}`;
+    }
+    const other = g.dogObjs.find((d) => d.state === 'idle' && !d.displaced);
+    other.panic(g.params);
+    g.advance(1.2);
+    out.run = `${other.state}/${clipOf(other)}`;
+    return out;
+  });
+  check('裝昏迷的狗爬起來是踮腳偷溜', r.creep === 'flee/creep', r.creep);
+  check('被嚇到的狗是狂奔', r.run === 'flee/run', r.run);
+  check('狗的模型沒有執行錯誤', page.errors.length === 0, page.errors.slice(0, 3).join(' | '));
   await page.close();
 }
 

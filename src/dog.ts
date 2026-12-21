@@ -278,8 +278,11 @@ export class Dog {
     let best = this.world.hideSpots[0];
     let bestD = Infinity;
     for (const h of this.world.hideSpots) {
-      const d = Math.hypot(h.x - this.pos.x, h.z - this.pos.z) + Math.random() * 4;
-      if (d < bestD && d > 1) {
+      const real = Math.hypot(h.x - this.pos.x, h.z - this.pos.z);
+      // 太近的點等於沒躲：牠會在原地「安定」，畫面卻說牠溜走了
+      if (real < 2.5) continue;
+      const d = real + Math.random() * 4;
+      if (d < bestD) {
         bestD = d;
         best = h;
       }

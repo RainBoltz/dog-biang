@@ -7,6 +7,8 @@ export default defineConfig({
     outDir: 'dist',
     assetsInlineLimit: 0,
     chunkSizeWarningLimit: 900,
+    // index.html 是遊戲；gallery.html 是檢查狗模型和動作用的展示間
+    rollupOptions: { input: { main: 'index.html', gallery: 'gallery.html' } },
   },
   server: { host: true },
 });

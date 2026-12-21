@@ -250,12 +250,13 @@ export class Emotes {
   private anchor(dog: Dog, out: THREE.Vector3) {
     let head = this.heads.get(dog);
     if (head === undefined || (head === null && dog.hasArt)) {
-      head = dog.root.getObjectByName('artDog')?.getObjectByName('Head') ?? null;
+      // Crown 是頭的正中心（Head 的軸心在脖子）
+      head = dog.root.getObjectByName('artDog')?.getObjectByName('Crown') ?? null;
       this.heads.set(dog, head);
     }
     if (head) {
       head.getWorldPosition(out);
-      out.y += 0.42;
+      out.y += 0.46;
     } else {
       out.set(dog.pos.x, 1.15 + dog.lift, dog.pos.z);
     }
