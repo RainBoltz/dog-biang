@@ -1,0 +1,23 @@
+{
+  "name": "dog-biang",
+  "private": true,
+  "version": "1.0.0",
+  "description": "狗勾ㄅㄧㄤˋㄅㄧㄤˋ — 對著手機喊兩聲，讓狗狗昏迷的第一人稱手機網頁遊戲",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node tests/detector.mjs && node tests/smoke.mjs",
+    "test:detector": "node tests/detector.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}
