@@ -35,6 +35,18 @@ export interface Params {
   panic_duration_s: number;
   max_same_role_per_match?: number;
   fake_creep_settle_timeout_s: number;
+  /** 裝昏迷的狗倒下後至少躺這麼久才會爬走。0＝原本的行為（條件成立就立刻爬走）。 */
+  fake_min_down_s: number;
+  /** 待定的玩法：狗看到玩家就逃。預設 false＝只有看到同伴倒下才逃。 */
+  dog_flee_on_sight: boolean;
+  /** 美術場景的燈光倍率。1 是原本的亮度（偏灰）。 */
+  art_light_scale: number;
+  /** 載入時把同材質的場景網格合併，減少手機上的 draw call。 */
+  merge_scene_meshes: boolean;
+  /** 狗頭上的提示符號（驚嚇、喘氣、昏迷星星…）。聲音線索都要有畫面提示。 */
+  emotes: boolean;
+  /** 喊中時的畫面衝擊波與分數跳字。 */
+  hit_effects: boolean;
 }
 
 export const DEFAULT_PARAMS: Params = {
@@ -69,7 +81,14 @@ export const DEFAULT_PARAMS: Params = {
   witness_fov_deg: 120,
   witness_distance_m: 12,
   panic_duration_s: 5,
+  max_same_role_per_match: 2,
   fake_creep_settle_timeout_s: 6,
+  fake_min_down_s: 1.2,
+  dog_flee_on_sight: false,
+  art_light_scale: 1.6,
+  merge_scene_meshes: true,
+  emotes: true,
+  hit_effects: true,
 };
 
 export async function loadParams(): Promise<Params> {

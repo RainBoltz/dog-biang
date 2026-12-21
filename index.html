@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="mobile-web-app-capable" content="yes" />
+<meta name="theme-color" content="#141828" />
+<meta name="description" content="對著手機喊兩聲「ㄅㄧㄤˋㄅㄧㄤˋ」，讓家裡的狗狗通通昏迷的手機網頁小遊戲。" />
 <link rel="icon" href="./favicon.svg" />
 <title>狗勾ㄅㄧㄤˋㄅㄧㄤˋ</title>
 <style>
@@ -17,27 +19,57 @@
   }
   #app { position: fixed; inset: 0; }
   canvas { display: block; touch-action: none; }
+
+  /* ── 全螢幕面板 ── */
   .overlay {
-    position: fixed; inset: 0; z-index: 20; box-sizing: border-box; padding: 20px;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+    position: fixed; inset: 0; z-index: 20; box-sizing: border-box;
+    padding: 12px calc(20px + env(safe-area-inset-right)) 12px calc(20px + env(safe-area-inset-left));
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
     color: #fff; text-align: center; background: rgba(20, 24, 40, 0.88);
   }
-  .overlay h1 { margin: 0; font-size: 34px; letter-spacing: 2px; }
-  .overlay p { margin: 0; max-width: 520px; font-size: 15px; line-height: 1.5; opacity: 0.9; }
+  .overlay h1 { margin: 0; font-size: 32px; letter-spacing: 2px; }
+  .overlay p { margin: 0; max-width: 560px; font-size: 14px; line-height: 1.5; opacity: 0.92; }
   button {
     font: inherit; font-size: 20px; font-weight: 700; color: #3a2200; background: #ffb347;
-    border: 0; border-radius: 14px; padding: 12px 28px;
+    border: 0; border-radius: 14px; padding: 11px 28px;
   }
-  button.ghost { color: #fff; background: rgba(255, 255, 255, 0.18); font-size: 16px; padding: 10px 18px; }
-  #rotate { display: none; background: #111; font-size: 22px; }
+  button:disabled { opacity: 0.45; }
+  button.ghost { color: #fff; background: rgba(255, 255, 255, 0.18); font-size: 15px; padding: 9px 18px; }
+  #loadText { font-size: 12px; opacity: 0.75; min-height: 16px; }
+  #rotate { display: none; z-index: 30; background: #111; font-size: 22px; }
+
+  /* ── 遊戲中的 HUD ── */
   #hud { position: fixed; inset: 0; z-index: 5; pointer-events: none; color: #fff; text-shadow: 0 1px 3px #000; }
   #top {
     position: absolute; left: 0; right: 0; top: calc(8px + env(safe-area-inset-top));
     display: flex; justify-content: center; gap: 22px; font-size: 18px; font-weight: 700;
   }
+  #top span { display: inline-block; }
+  #time.warn { color: #ffcf5c; }
+  #time.urgent { color: #ff6b5c; animation: throb 0.5s ease-in-out infinite alternate; }
+  .bump { animation: bump 0.35s ease-out; }
+  @keyframes throb { to { transform: scale(1.25); } }
+  @keyframes bump { 30% { transform: scale(1.45); color: #ffe066; } }
   #flash {
-    position: absolute; left: 0; right: 0; top: 22%; text-align: center;
-    font-size: 44px; font-weight: 900; color: #ffe066; opacity: 0; transition: opacity 0.15s;
+    position: absolute; left: 0; right: 0; top: 20%; text-align: center;
+    font-size: 42px; font-weight: 900; color: #ffe066; opacity: 0; transition: opacity 0.15s;
+  }
+  #flash small { display: block; font-size: 20px; margin-top: 2px; }
+  #toast {
+    position: absolute; left: 50%; bottom: 20%; transform: translateX(-50%);
+    padding: 6px 16px; border-radius: 999px; background: rgba(20, 24, 40, 0.72);
+    font-size: 16px; font-weight: 700; white-space: nowrap; opacity: 0; transition: opacity 0.25s;
+  }
+  /* 喊出去的衝擊波 */
+  #ring {
+    position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px 0 0 -20px;
+    border-radius: 50%; border: 5px solid #ffe066; opacity: 0; box-sizing: border-box;
+  }
+  #ring.go { animation: ring 0.42s ease-out; }
+  #ring.miss { border-color: #cfd3dc; }
+  @keyframes ring {
+    from { transform: scale(0.4); opacity: 0.9; border-width: 8px; }
+    to { transform: scale(13); opacity: 0; border-width: 1px; }
   }
   #joy {
     position: absolute; display: none; width: 110px; height: 110px; margin: -55px 0 0 -55px;
@@ -48,17 +80,43 @@
     border-radius: 50%; background: rgba(255, 255, 255, 0.6);
   }
   #fire {
-    position: absolute; display: none; pointer-events: auto;
+    position: absolute; display: none; pointer-events: auto; z-index: 6;
     right: calc(18px + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom));
     width: 84px; height: 84px; padding: 0; border-radius: 50%;
     color: #fff; background: rgba(255, 120, 90, 0.85); font-size: 18px;
+    transition: transform 0.08s, opacity 0.12s;
   }
-  #mic {
+  #fire.cool { opacity: 0.4; transform: scale(0.9); }
+  #micBox {
     position: absolute; left: calc(12px + env(safe-area-inset-left)); bottom: calc(8px + env(safe-area-inset-bottom));
-    font-size: 12px; opacity: 0.8;
+    display: flex; align-items: center; gap: 8px; font-size: 12px;
   }
-  #result { z-index: 15; }
-  #result .score { font-size: 56px; font-weight: 900; color: #ffe066; }
+  #mic { opacity: 0.85; }
+  #micDots { display: none; gap: 5px; align-items: center; }
+  #micDots i {
+    display: block; width: 12px; height: 12px; border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.8); box-sizing: border-box; transition: background 0.08s, transform 0.08s;
+  }
+  #micDots i.on { background: #ffe066; border-color: #ffe066; transform: scale(1.25); }
+  #micLevel { width: 54px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.25); overflow: hidden; }
+  #micLevel b { display: block; height: 100%; width: 0; background: #7cfc90; }
+  #micLevel b.loud { background: #ffb347; }
+
+  /* ── 結算 ── */
+  #result { z-index: 15; gap: 6px; }
+  #result h1 { font-size: 24px; }
+  #rank { font-size: 15px; font-weight: 700; color: #ffcf8a; }
+  #result .score { font-size: 46px; line-height: 1; font-weight: 900; color: #ffe066; }
+  #best { font-size: 12px; opacity: 0.8; }
+  #roster { display: grid; grid-template-columns: repeat(4, auto); gap: 5px 8px; margin: 2px 0; }
+  #roster span {
+    padding: 3px 9px; border-radius: 999px; font-size: 12px; white-space: nowrap;
+    background: rgba(255, 255, 255, 0.12);
+  }
+  #roster span.ko { background: rgba(124, 252, 144, 0.22); }
+  #roster span.tricked { background: rgba(255, 138, 128, 0.28); }
+  #meter { width: 240px; height: 14px; background: #333; border-radius: 7px; overflow: hidden; }
+  #meterBar { height: 100%; width: 0; background: #7cfc90; }
 </style>
 </head>
 <body>
@@ -66,26 +124,35 @@
 <div id="hud">
   <div id="top"><span id="time">3:00</span><span id="ko">昏迷 0/8</span><span id="score">0 分</span></div>
   <div id="flash">ㄅㄧㄤˋㄅㄧㄤˋ！</div>
+  <div id="ring"></div>
+  <div id="toast"></div>
   <div id="joy"><div id="knob"></div></div>
-  <div id="mic"></div>
+  <div id="micBox">
+    <div id="micDots"><i></i><i></i><div id="micLevel"><b></b></div></div>
+    <div id="mic"></div>
+  </div>
 </div>
 <button id="fire">ㄅㄧㄤˋ</button>
 <div id="start" class="overlay">
   <h1>狗勾ㄅㄧㄤˋㄅㄧㄤˋ</h1>
   <p>左手在左半邊滑動移動，右手在右半邊滑動瞄準。<br/>對著手機喊兩聲「ㄅㄧㄤˋㄅㄧㄤˋ」，視角內、距離內的狗狗就會昏迷。<br/>3 分鐘內讓 8 隻狗都真的昏迷。有 2 隻會裝昏迷，要再喊一次！</p>
+  <div id="loadText"></div>
   <button id="btnMic">開麥克風開始</button>
   <button id="btnNoMic" class="ghost">不用麥克風，用按鈕玩</button>
 </div>
 <div id="calib" class="overlay" style="display:none">
   <h1>校正麥克風</h1>
   <p id="calibText">請對手機喊一次「ㄅㄧㄤˋ」（1/3）</p>
-  <div id="meter" style="width:240px;height:14px;background:#333;border-radius:7px;overflow:hidden"><div id="meterBar" style="height:100%;width:0;background:#7CFC90"></div></div>
+  <div id="meter"><div id="meterBar"></div></div>
   <button id="btnSkipCalib" class="ghost">跳過校正</button>
 </div>
 <div id="result" class="overlay" style="display:none">
   <h1 id="resultTitle">時間到！</h1>
+  <div id="rank"></div>
   <div class="score" id="finalScore">0</div>
   <p id="resultDetail"></p>
+  <div id="roster"></div>
+  <div id="best"></div>
   <button id="btnAgain">再玩一次</button>
 </div>
 <div id="rotate" class="overlay">請把手機轉成橫向 📱↻</div>

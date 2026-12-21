@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Params } from './config';
-import type { ActivityKind, Spot, World } from './world';
+import { DOG_CLIMB_H, type ActivityKind, type Spot, type World } from './world';
 
 export type DogState = 'idle' | 'flee' | 'pant' | 'fake' | 'ko';
 export type HitResult = 'none' | 'fake' | 'ko';
@@ -59,12 +59,32 @@ export class Dog {
   /** 大於 0 表示裝昏迷的狗正在睜眼偷看。 */
   peeking = 0;
   backTurnedT = 0;
+  /** 這次裝昏迷已經躺了多久。 */
+  downT = 0;
   target = new THREE.Vector3();
   hiding = false;
   prop: THREE.Mesh | null = null;
   label = '';
   panicLeft = 0;
   wanderT = 0;
+  /** 腳下平面的高度（床、沙發、茶几…），平滑過。模型和命中點都會墊高這麼多。 */
+  lift = 0;
+  /** 大於 0 時雖然已經在逃，但還停在原地（先播完活動的結束動作，或裝昏迷的狗正在爬起來）。 */
+  holdT = 0;
+  /** 由美術層設定：現在被嚇到的話，結束動作要播多久。方塊狗是 0。 */
+  exitHold = 0;
+  /** 由美術層設定：裝昏迷的狗爬起來要多久。 */
+  getUpHold = 0;
+  /** 由美術層設定：一次睜眼轉頭要多久。 */
+  peekLen = 0.7;
+  /** 已經換上美術模型（方塊狗被藏起來）。 */
+  hasArt = false;
+  /** 第一次被喊中時裝昏迷騙過玩家。結算用。 */
+  fooledOnce = false;
+  /** 離開過原本的活動點（被嚇跑或爬走過）。之後不再做原本的活動。 */
+  displaced = false;
+  /** dog_flee_on_sight 開啟時：安定下來後這麼久內不會再被玩家嚇到。 */
+  private sightGraceT = 0;
 
   constructor(id: number, spot: Spot, world: World) {
     this.id = id;
@@ -180,11 +200,17 @@ export class Dog {
     const p = this.pos;
     p.x += dir.x * speed * dt;
     p.z += dir.z * speed * dt;
-    this.world.resolve(p, DOG_RADIUS);
+    // 矮家具（床、沙發、茶几）狗跳得上去，不擋
+    this.world.resolve(p, DOG_RADIUS, DOG_CLIMB_H);
     if (dir.lengthSq() > 1e-6) this.turnToward(Math.atan2(dir.x, dir.z), dt);
   }
 
-  /** 看不看得到某個位置（目前上線行為沒有用到：狗不會因為看到玩家而逃）。 */
+  /** 命中判定用的身體中心：高度約 0.45 m，站在家具上時跟著墊高。 */
+  aimPoint(out: THREE.Vector3) {
+    return out.set(this.pos.x, 0.45 + this.lift, this.pos.z);
+  }
+
+  /** 看不看得到某個位置。只有 dog_flee_on_sight 開啟時才會用到。 */
   sees(p: THREE.Vector3, params: Params) {
     const dx = p.x - this.pos.x;
     const dz = p.z - this.pos.z;
@@ -214,6 +240,8 @@ export class Dog {
     if (this.state === 'ko' || this.state === 'fake') return;
     this.panicLeft = params.panic_duration_s;
     if (this.state !== 'flee') {
+      // 正在做活動時被嚇到：先在原地播完結束動作，再跑
+      if (this.state === 'idle') this.holdT = this.exitHold;
       this.state = 'flee';
       this.stamina = 0;
     }
@@ -239,7 +267,10 @@ export class Dog {
     this.state = 'idle';
     this.panicLeft = 0;
     this.hiding = false;
+    this.holdT = 0;
     this.home.copy(this.pos).setY(0);
+    if (Math.hypot(this.pos.x - this.spot.x, this.pos.z - this.spot.z) > 0.5) this.displaced = true;
+    this.sightGraceT = this.graceS;
   }
 
   /** 裝昏迷爬走時挑一個躲藏點（偏好近的，帶一點隨機）。 */
@@ -265,19 +296,37 @@ export class Dog {
     }
     if (this.faker) {
       this.state = 'fake';
+      this.fooledOnce = true;
       this.peekT = 3;
+      this.peeking = 0;
       this.backTurnedT = 0;
+      this.downT = 0;
+      this.holdT = 0;
       return 'fake';
     }
     this.state = 'ko';
     return 'ko';
   }
 
+  private graceS = 0;
+
   update(dt: number, player: THREE.Vector3, playerYaw: number, params: Params) {
     this.anim += dt;
+    this.graceS = params.dog_return_after_lost_s;
+    const surface = this.world.surfaceY(this.pos.x, this.pos.z);
+    this.lift += (surface - this.lift) * Math.min(1, dt * 14);
+
     switch (this.state) {
       case 'idle':
         this.actionT -= dt;
+        if (params.dog_flee_on_sight) {
+          // 待定的玩法：看到（或聽到）玩家就逃。預設關閉。
+          this.sightGraceT -= dt;
+          if (this.sightGraceT <= 0 && (this.sees(player, params) || this.hears(player, params))) {
+            this.panic(params);
+            break;
+          }
+        }
         if (this.home.distanceTo(this.pos) > 0.4) {
           const dir = this.home.clone().sub(this.pos).setY(0).normalize();
           this.move(dir, 1.6, dt);
@@ -287,6 +336,10 @@ export class Dog {
         break;
 
       case 'flee': {
+        if (this.holdT > 0) {
+          this.holdT -= dt;
+          break;
+        }
         if (this.panicLeft > 0) {
           // 目擊同伴倒下的逃竄
           this.panicLeft -= dt;
@@ -335,21 +388,31 @@ export class Dog {
         const off = wrapAngle(Math.atan2(this.pos.x - player.x, this.pos.z - player.z) - (playerYaw + Math.PI));
         if (Math.abs(off) > Math.PI / 2) this.backTurnedT += dt;
         else this.backTurnedT = 0;
-        if (dist > params.fake_creep_away_distance_m || this.backTurnedT > params.fake_creep_away_back_turned_s) {
+        this.downT += dt;
+        // 至少先躺 fake_min_down_s 秒。不然從 6 m 外喊中時，牠連倒都沒倒就跑了。
+        const canCreep = this.downT >= params.fake_min_down_s;
+        if (canCreep && (dist > params.fake_creep_away_distance_m || this.backTurnedT > params.fake_creep_away_back_turned_s)) {
           this.state = 'flee';
           this.stamina = 0;
           this.lostT = 0;
           this.hiding = false;
           this.panicLeft = 0;
+          this.peeking = 0;
+          this.holdT = this.getUpHold;
           this.pickHide();
+          break;
         }
-        this.peekT -= dt;
-        if (this.peekT <= 0) {
-          this.peeking = 0.7;
-          const [lo, hi] = params.fake_peek_interval_s;
-          this.peekT = lo + Math.random() * (hi - lo);
+        // 每隔 fake_peek_interval_s 睜眼偷看一次，不管玩家離多近
+        if (this.peeking > 0) {
+          this.peeking = Math.max(0, this.peeking - dt);
+          if (this.peeking === 0) {
+            const [lo, hi] = params.fake_peek_interval_s;
+            this.peekT = lo + Math.random() * (hi - lo);
+          }
+        } else {
+          this.peekT -= dt;
+          if (this.peekT <= 0) this.peeking = this.peekLen;
         }
-        this.peeking = Math.max(0, this.peeking - dt);
         break;
       }
     }
@@ -363,7 +426,7 @@ export class Dog {
   private applyPose() {
     const b = this.body;
     b.rotation.set(0, 0, 0);
-    b.position.set(0, 0, 0);
+    b.position.set(0, this.lift, 0);
     this.head.rotation.set(0, 0, 0);
     this.eyeL.visible = this.eyeR.visible = true;
     this.eyeL.scale.set(1, 1, 1);
@@ -374,7 +437,7 @@ export class Dog {
     switch (this.state) {
       case 'idle':
         if (this.activity === 'sleep') {
-          b.position.y = -0.12;
+          b.position.y += -0.12;
           this.head.rotation.x = 0.5;
           this.eyeL.scale.y = 0.2;
           this.eyeR.scale.y = 0.2;
@@ -387,7 +450,7 @@ export class Dog {
         this.legs[3].rotation.x = s;
         this.legs[1].rotation.x = -s;
         this.legs[2].rotation.x = -s;
-        b.position.y = Math.abs(s) * 0.05;
+        b.position.y += Math.abs(s) * 0.05;
         break;
       }
       case 'pant':
@@ -395,7 +458,7 @@ export class Dog {
         break;
       case 'fake':
         b.rotation.z = Math.PI / 2;
-        b.position.y = 0.2;
+        b.position.y += 0.2;
         for (const leg of this.legs) leg.rotation.z = 0;
         this.tail.rotation.z = Math.sin(this.anim * 20) > 0.9 ? 0.5 : 0;
         if (this.peeking > 0) {
@@ -408,7 +471,7 @@ export class Dog {
         break;
       case 'ko':
         b.rotation.z = Math.PI;
-        b.position.y = 0.36;
+        b.position.y += 0.36;
         this.legs[0].rotation.z = 0.5;
         this.legs[1].rotation.z = -0.5;
         this.legs[2].rotation.x = 0.6;

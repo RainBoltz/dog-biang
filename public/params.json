@@ -34,5 +34,11 @@
   "witness_distance_m": 12,
   "panic_duration_s": 5,
   "max_same_role_per_match": 2,
-  "fake_creep_settle_timeout_s": 6
+  "fake_creep_settle_timeout_s": 6,
+  "fake_min_down_s": 1.2,
+  "dog_flee_on_sight": false,
+  "art_light_scale": 1.6,
+  "merge_scene_meshes": true,
+  "emotes": true,
+  "hit_effects": true
 }

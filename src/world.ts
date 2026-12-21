@@ -9,6 +9,18 @@ export interface Collider {
   h: number;
 }
 
+/** 狗可以踩上去的平面（床墊、沙發坐墊、茶几、馬桶蓋…）。 */
+export interface Surface {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  y: number;
+}
+
+/** 低於這個高度的家具，狗跳得上去：狗移動時不被它擋，站上去時模型會墊高。 */
+export const DOG_CLIMB_H = 0.62;
+
 export type ActivityKind = 'cook' | 'toilet' | 'read' | 'sleep' | 'tv' | 'toy' | 'sun' | 'music' | 'peek';
 
 export interface Spot {
@@ -45,6 +57,8 @@ const BOUND = 14.7;
 export class World {
   scene = new THREE.Scene();
   colliders: Collider[] = [];
+  /** 狗踩得上去的平面。方塊場景直接用矮的碰撞盒；美術場景由 glb 重建。 */
+  surfaces: Surface[] = [];
   hideSpots: HideSpot[] = [];
   spots: Spot[] = [];
   /** 舊方塊場景。美術場景載入後隱藏，只有 ?art=0 看得到。 */
@@ -146,7 +160,8 @@ export class World {
 
     this.spots = [
       { x: -9, z: -9.5, kind: 'cook', face: Math.PI },
-      { x: -9.5, z: 1.2, kind: 'toilet', face: 0 },
+      // 上廁所的狗坐在馬桶上（背對水箱）
+      { x: -10.5, z: 2.42, kind: 'toilet', face: Math.PI },
       { x: 3.2, z: -1.6, kind: 'read', face: 0 },
       { x: -2.4, z: 0.5, kind: 'sleep', face: Math.PI / 2 },
       { x: 0, z: -9.6, kind: 'tv', face: Math.PI / 2 },
@@ -159,6 +174,17 @@ export class World {
       { x: -2.2, z: -9.2, kind: 'music', face: 0 },
       { x: -10.6, z: 0.2, kind: 'peek', face: Math.PI / 2 },
     ];
+
+    this.surfaces = lowSurfaces(this.colliders);
+  }
+
+  /** (x, z) 腳下的平面高度；地板是 0。 */
+  surfaceY(x: number, z: number): number {
+    let y = 0;
+    for (const s of this.surfaces) {
+      if (x >= s.minX && x <= s.maxX && z >= s.minZ && z <= s.maxZ && s.y > y) y = s.y;
+    }
+    return y;
   }
 
   /** 線段 (x1,z1)-(x2,z2) 是否被高於 minH 的碰撞盒擋住。 */
@@ -170,9 +196,13 @@ export class World {
     return false;
   }
 
-  /** 把半徑 r 的圓推出所有碰撞盒，並限制在地圖範圍內。 */
-  resolve(p: THREE.Vector3, r: number) {
+  /**
+   * 把半徑 r 的圓推出所有碰撞盒，並限制在地圖範圍內。
+   * ignoreBelow：高度不超過這個值的碰撞盒不擋（狗用，矮家具可以踩上去）。
+   */
+  resolve(p: THREE.Vector3, r: number, ignoreBelow = 0) {
     for (const c of this.colliders) {
+      if (c.h <= ignoreBelow) continue;
       const nx = Math.max(c.minX, Math.min(p.x, c.maxX));
       const nz = Math.max(c.minZ, Math.min(p.z, c.maxZ));
       const dx = p.x - nx;
@@ -201,6 +231,13 @@ export class World {
     p.x = Math.max(-lim, Math.min(lim, p.x));
     p.z = Math.max(-lim, Math.min(lim, p.z));
   }
+}
+
+/** 矮的碰撞盒本身就是狗踩得上去的平面。 */
+export function lowSurfaces(colliders: Collider[]): Surface[] {
+  return colliders
+    .filter((c) => c.h <= DOG_CLIMB_H)
+    .map((c) => ({ minX: c.minX, maxX: c.maxX, minZ: c.minZ, maxZ: c.maxZ, y: c.h }));
 }
 
 /** Liang–Barsky 線段對 AABB。 */
