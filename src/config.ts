@@ -39,10 +39,12 @@ export interface Params {
   fake_min_down_s: number;
   /** 待定的玩法：狗看到玩家就逃。預設 false＝只有看到同伴倒下才逃。 */
   dog_flee_on_sight: boolean;
-  /** 美術場景的燈光倍率。1 是原本的亮度（偏灰）。 */
-  art_light_scale: number;
-  /** 載入時把同材質的場景網格合併，減少手機上的 draw call。 */
-  merge_scene_meshes: boolean;
+  /** 準心射擊：準心離狗的身體多遠以內算打中（公尺）。 */
+  aim_radius_m: number;
+  /** 瞄準輔助：準心偏幾度以內也算打中（狗離得遠時比較好瞄）。0＝不輔助。 */
+  aim_assist_deg: number;
+  /** 畫面上的手指槍。 */
+  hand: boolean;
   /** 狗頭上的提示符號（驚嚇、喘氣、昏迷星星…）。聲音線索都要有畫面提示。 */
   emotes: boolean;
   /** 喊中時的畫面衝擊波與分數跳字。 */
@@ -60,8 +62,8 @@ export const DEFAULT_PARAMS: Params = {
   shout_cooldown_s: 0.6,
   backup_fire_button: true,
   hit_distance_m: 12,
-  dog_count: 8,
-  fake_count: 2,
+  dog_count: 20,
+  fake_count: 5,
   idle_action_interval_s: [8, 15],
   dog_fov_deg: 120,
   dog_sight_m: 8,
@@ -81,12 +83,13 @@ export const DEFAULT_PARAMS: Params = {
   witness_fov_deg: 120,
   witness_distance_m: 12,
   panic_duration_s: 5,
-  max_same_role_per_match: 2,
+  max_same_role_per_match: 3,
   fake_creep_settle_timeout_s: 6,
   fake_min_down_s: 1.2,
   dog_flee_on_sight: false,
-  art_light_scale: 1.6,
-  merge_scene_meshes: true,
+  aim_radius_m: 0.42,
+  aim_assist_deg: 3,
+  hand: true,
   emotes: true,
   hit_effects: true,
 };

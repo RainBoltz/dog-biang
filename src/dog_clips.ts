@@ -614,7 +614,7 @@ function koSidePose(t: number): Pose {
     ],
     tailRot: [-34 * down, 0, 0],
     earOut: [30 * down, 6 * down],
-    // 眼睛換成 ✕（art_preview.ts）；偷看時睜開的那隻要瞪大
+    // 眼睛換成 ✕（dog_view.ts）；偷看時睜開的那隻要瞪大
     eyes: 1.25,
     tongue: 0.4 + 0.6 * fall,
   };
@@ -640,7 +640,7 @@ function koBackPose(t: number): Pose {
     ],
     tailRot: [-20 * flip, 0, 0],
     earOut: [72 * flip, 72 * flip],
-    // 眼睛換成 ✕（art_preview.ts）；偷看時睜開的那隻要瞪大
+    // 眼睛換成 ✕（dog_view.ts）；偷看時睜開的那隻要瞪大
     eyes: 1.25,
     tongue: 0.4 + 0.6 * flip,
   };
