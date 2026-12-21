@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { ART_SHOWCASE, artClipOf, artEvents, artStatus, attachDogs, preloadArt, updateArt } from './art_preview';
+import { artClipOf, artEvents, attachDogs, updateArt } from './dog_view';
 import { loadParams, type Params } from './config';
 import { ACTIVITY_LABEL, Dog, type DogState } from './dog';
 import { Emotes } from './fx';
+import { Hand } from './hand';
 import { ShoutDetector } from './shout_detector.js';
 import { Sfx, type SfxName } from './sounds';
 import { World, type ActivityKind, type Spot } from './world';
@@ -14,9 +15,13 @@ const world = new World();
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+// 一幀畫兩次（場景、手），所以自己清畫面、自己歸零統計
+renderer.autoClear = false;
+renderer.info.autoReset = false;
 $('app').appendChild(renderer.domElement);
 
-const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 120);
+const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 160);
+const hand = new Hand();
 const EYE_HEIGHT = 1.6;
 const PLAYER_RADIUS = 0.3;
 const player = new THREE.Vector3(0, 0, 12.5);
@@ -43,6 +48,7 @@ function onResize() {
   renderer.setSize(w, h, true);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  hand.resize(w / h);
   const isPortrait = h > w;
   $('rotate').style.display = isPortrait ? 'flex' : 'none';
   if (isPortrait !== portrait) {
@@ -359,13 +365,6 @@ function pickSpots(): Spot[] {
     picked.push(s);
     count.set(s.kind, (count.get(s.kind) ?? 0) + 1);
   };
-  if (ART_SHOWCASE) {
-    // ?art=1：保證放入曬太陽、聽音樂、躲貓貓
-    for (const kind of ['sun', 'music', 'peek'] as const) {
-      const spot = pool.find((s) => s.kind === kind);
-      if (spot) take(spot);
-    }
-  }
   for (const s of pool) {
     if (picked.length >= params.dog_count) break;
     if (picked.includes(s) || (count.get(s.kind) ?? 0) >= cap) continue;
@@ -397,7 +396,7 @@ function startRound() {
     .slice(0, params.fake_count)
     .forEach((i) => (dogs[i].faker = true));
 
-  void attachDogs(world, dogs, params);
+  attachDogs(world, dogs, params);
 
   player.set(0, 0, 12.5);
   yaw = 0;
@@ -430,7 +429,6 @@ let lastFireT = -Infinity;
 /** 這一槍倒下的狗的位置，用來通知目擊的同伴。 */
 const falls: { x: number; z: number; by: number }[] = [];
 const aim = new THREE.Vector3();
-const ndc = new THREE.Vector3();
 
 /** 把相機放到玩家的眼睛。 */
 function placeCamera() {
@@ -438,6 +436,67 @@ function placeCamera() {
   camera.rotation.set(0, 0, 0);
   camera.rotateY(yaw);
   camera.rotateX(pitch);
+}
+
+const eye = new THREE.Vector3();
+const lookDir = new THREE.Vector3();
+const headAt = new THREE.Vector3();
+const segV = new THREE.Vector3();
+const segW = new THREE.Vector3();
+/** 準心直接壓在身體上（不是靠瞄準輔助）的半徑。 */
+const DIRECT_HIT_M = 0.3;
+
+/**
+ * 準心對到哪一隻狗。一槍只打一隻。
+ *
+ * 把狗當成「肚子到頭頂」的一根棒子：準心那條線離棒子 aim_radius_m 以內，或偏不到 aim_assist_deg 度，
+ * 而且在命中距離內、看得到牠的肚子或頭，就算對到。好幾隻都符合時，準心直接壓著的優先（取最近的），
+ * 其次是偏得最少的。
+ *
+ * withKo：已經真昏迷的也算（準心變色用——不然準心會洩漏誰是裝的）。
+ */
+function dogUnderCrosshair(withKo: boolean): Dog | null {
+  placeCamera();
+  camera.updateMatrixWorld();
+  camera.getWorldDirection(lookDir);
+  eye.copy(camera.position);
+  const assist = Math.tan(THREE.MathUtils.degToRad(params.aim_assist_deg));
+  let best: Dog | null = null;
+  let bestScore = Infinity;
+  for (const d of dogs) {
+    if (!withKo && d.state === 'ko') continue;
+    d.aimPoint(aim);
+    if (Math.hypot(aim.x - eye.x, aim.z - eye.z) > params.hit_distance_m) continue;
+    d.headPoint(headAt);
+    // 射線 eye + t·lookDir 和線段 aim→headAt 最接近的兩個點
+    segV.subVectors(headAt, aim);
+    segW.subVectors(eye, aim);
+    const B = lookDir.dot(segV);
+    const C = segV.lengthSq();
+    const D = lookDir.dot(segW);
+    const E = segV.dot(segW);
+    const denom = C - B * B;
+    let sSeg = denom > 1e-8 ? THREE.MathUtils.clamp((E - B * D) / denom, 0, 1) : 0;
+    let t = Math.max(0, B * sSeg - D);
+    if (C > 1e-8) sSeg = THREE.MathUtils.clamp((B * t + E) / C, 0, 1);
+    t = Math.max(0, B * sSeg - D);
+    if (t < 0.15) continue; // 在背後
+    const miss = segW
+      .copy(lookDir)
+      .multiplyScalar(t)
+      .add(eye)
+      .sub(segV.multiplyScalar(sSeg).add(aim))
+      .length();
+    if (miss > Math.max(params.aim_radius_m, t * assist)) continue;
+    // 肚子和頭都被牆或家具擋住就打不到
+    if (world.sightBlocked(eye.x, eye.y, eye.z, aim.x, aim.y, aim.z) && world.sightBlocked(eye.x, eye.y, eye.z, headAt.x, headAt.y, headAt.z)) continue;
+    const score = miss <= DIRECT_HIT_M ? t * 1e-3 : 1 + miss / t;
+    if (score < bestScore) {
+      bestScore = score;
+      best = d;
+    }
+  }
+  return best;
 }
 
 /** 喊聲、備用按鈕、空白鍵共用。回傳有沒有真的開槍（冷卻中不算）。 */
@@ -448,44 +507,39 @@ function fire() {
   if (now - lastFireT < params.shout_cooldown_s) return false;
   lastFireT = now;
   shouts++;
-  placeCamera();
-  camera.updateMatrixWorld();
+  if (params.hand) hand.fire();
 
   let hits = 0;
   let caught = 0;
-  for (const d of dogs) {
-    if (d.state === 'ko') continue;
-    // 狗的身體中心必須在畫面內、水平距離內，而且中間沒有高於 1.2 m 的牆或家具
-    d.aimPoint(aim);
-    if (Math.hypot(aim.x - player.x, aim.z - player.z) > params.hit_distance_m) continue;
-    ndc.copy(aim).project(camera);
-    if (ndc.z > 1 || ndc.z < -1 || Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1) continue;
-    if (world.blocked(player.x, player.z, aim.x, aim.z, 1.2)) continue;
+  // 準心對到的那一隻（已經真昏迷的不算目標）
+  const d = dogUnderCrosshair(false);
+  if (d) {
     const wasFaking = d.state === 'fake';
     const r = d.hit();
-    if (r === 'none') continue;
-    hits++;
-    falls.push({ x: d.pos.x, z: d.pos.z, by: d.id });
-    if (r === 'ko') playAt(d, 'dog_ko', 1);
-    if (r === 'fake') playAt(d, 'dog_fake_hit', 1);
-    if (wasFaking) {
-      caught++;
-      emotes.say(d, '被發現了…', 1.4);
-    } else {
-      // 真昏迷和裝昏迷倒下時看起來一樣
-      emotes.say(d, pick(FALL_LINES), 1.1);
+    if (r !== 'none') {
+      hits++;
+      falls.push({ x: d.pos.x, z: d.pos.z, by: d.id });
+      if (r === 'ko') playAt(d, 'dog_ko', 1);
+      if (r === 'fake') playAt(d, 'dog_fake_hit', 1);
+      if (wasFaking) {
+        caught++;
+        emotes.say(d, '被發現了…', 1.4);
+      } else {
+        // 真昏迷和裝昏迷倒下時看起來一樣
+        emotes.say(d, pick(FALL_LINES), 1.1);
+      }
     }
   }
   notifyWitnesses();
 
   const before = score;
-  if (hits === 0) misses++; // 一隻都沒打中才是空喊
+  if (hits === 0) misses++; // 沒打中才是空喊
   updateScore();
   if (hits === 0) {
     flash('ㄅㄧㄤˋ… 沒打中', '#ff8a80', score < before ? `${score - before} 分` : '');
     sfx.play('biang_miss', 0.8);
   } else {
-    flash(`ㄅㄧㄤˋㄅㄧㄤˋ！ ${hits} 隻`, '#ffe066', caught ? '抓到裝昏迷的！' : '');
+    flash('ㄅㄧㄤˋㄅㄧㄤˋ！', '#ffe066', caught ? '抓到裝昏迷的！' : '');
     sfx.biang();
   }
   shockwave(hits > 0);
@@ -594,15 +648,16 @@ function endRound(allDown: boolean) {
   roster.replaceChildren();
   for (const d of dogs) {
     const chip = document.createElement('span');
-    let status = '沒被喊到';
+    let status = '沒喊到';
     if (d.state === 'ko') {
-      status = d.fooledOnce ? '昏迷（裝過一次）' : '昏迷';
+      status = d.fooledOnce ? '昏迷（裝過）' : '昏迷';
       chip.className = 'ko';
     } else if (d.fooledOnce) {
-      status = '裝昏迷騙過你';
+      status = '騙過你';
       chip.className = 'tricked';
     }
-    chip.textContent = `${ACTIVITY_ICON[d.activity]} ${ACTIVITY_LABEL[d.activity]}：${status}`;
+    chip.textContent = `${ACTIVITY_ICON[d.activity]} ${status}`;
+    chip.title = ACTIVITY_LABEL[d.activity];
     roster.appendChild(chip);
   }
 
@@ -618,24 +673,12 @@ function endRound(allDown: boolean) {
 
 // ── 開始畫面與校正 ───────────────────────────────────────
 
-const bootT = performance.now();
-/** 美術載入超過這麼久還沒好，就先讓玩家開始（載好會自動換上）。 */
-const LOAD_PATIENCE_MS = 25000;
-
-function updateStartScreen() {
-  const waited = performance.now() - bootT;
-  const ready = artStatus.ready || waited > LOAD_PATIENCE_MS;
-  ($('btnMic') as HTMLButtonElement).disabled = !ready;
-  ($('btnNoMic') as HTMLButtonElement).disabled = !ready;
-  let text = '';
-  if (!artStatus.ready) {
-    text = ready
-      ? '場景還在載入，可以先開始'
-      : `載入中… ${Math.round((artStatus.loaded / Math.max(1, artStatus.total)) * 100)}%`;
-  } else if (artStatus.total && !artStatus.sceneOk) {
-    text = '場景載入失敗，先用簡易場景';
-  }
-  $('loadText').textContent = text;
+/** 開始畫面上的數字跟著參數走。 */
+function fillIntro() {
+  const m = params.match_length_s / 60;
+  $('introTime').textContent = Number.isInteger(m) ? `${m} 分鐘` : `${params.match_length_s} 秒`;
+  $('introDogs').textContent = String(params.dog_count);
+  $('introFakes').textContent = String(params.fake_count);
 }
 
 $('btnMic').addEventListener('click', async () => {
@@ -689,6 +732,11 @@ document.addEventListener('visibilitychange', () => {
 
 // ── 主迴圈 ───────────────────────────────────────────────
 
+const crossEl = $('cross');
+/** 這一幀玩家走多快（0–1），手的晃動用。 */
+let moveAmount = 0;
+let prevYaw = 0;
+let prevPitch = 0;
 const timeEl = $('time');
 const koEl = $('ko');
 const scoreEl = $('score');
@@ -736,6 +784,9 @@ function step(dt: number) {
     updateArt(dt);
     updateDogCues(dt);
     emotes.update(dt);
+    // 準心對到狗就變色（真昏迷的也會變，不然會洩漏誰是裝的）
+    crossEl.classList.toggle('on', dogUnderCrosshair(true) !== null);
+    moveAmount = mag > params.joystick_deadzone_ratio ? Math.min(1, mag) : 0;
 
     flashT -= dt;
     if (flashT <= 0) flashEl.style.opacity = '0';
@@ -767,14 +818,53 @@ function step(dt: number) {
     for (const d of dogs) d.update(0, player, yaw, params);
     updateArt(dt);
     emotes.update(dt);
+    moveAmount = 0;
+  }
+  world.house.update(dt);
+  if (dt > 0) {
+    hand.update(dt, {
+      visible: phase === 'play' && params.hand,
+      move: moveAmount,
+      yawRate: (yaw - prevYaw) / dt,
+      pitchRate: (pitch - prevPitch) / dt,
+    });
+  }
+  prevYaw = yaw;
+  prevPitch = pitch;
+}
+
+/** 除錯用：不用玩家的眼睛，改從別的地方看（俯視圖、截圖）。 */
+let debugCamera: THREE.Camera | null = null;
+
+/** 狗身上取幾個點：只要有一個點沒被牆擋住，就要畫牠。 */
+const CULL_OFFSETS = [
+  [0, 0],
+  [0.5, 0],
+  [-0.5, 0],
+  [0, 0.5],
+  [0, -0.5],
+];
+
+/** 隔著牆、完全看不到的狗不用畫（20 隻狗全畫的話，手機上的 draw call 太多）。 */
+function cullDogs() {
+  const e = camera.position;
+  for (const d of dogs) {
+    let seen = debugCamera !== null;
+    for (let i = 0; i < CULL_OFFSETS.length && !seen; i++) {
+      seen = !world.behindWall(e.x, e.z, d.pos.x + CULL_OFFSETS[i][0], d.pos.z + CULL_OFFSETS[i][1]);
+    }
+    d.root.visible = seen;
   }
 }
 
 function render() {
   $('hud').style.visibility = phase === 'play' ? 'visible' : 'hidden';
-  if (phase === 'menu') updateStartScreen();
   placeCamera();
-  renderer.render(world.scene, camera);
+  cullDogs();
+  renderer.info.reset();
+  renderer.clear();
+  renderer.render(world.scene, debugCamera ?? camera);
+  if (!debugCamera) hand.render(renderer);
 }
 
 let lastT = performance.now();
@@ -801,6 +891,7 @@ function frame(t: number) {
   world,
   camera,
   renderer,
+  THREE,
   get phase() {
     return phase;
   },
@@ -840,6 +931,38 @@ function frame(t: number) {
     yaw = newYaw;
     if (typeof newPitch === 'number') pitch = newPitch;
   },
+  hand,
+  /** 準心現在對到哪一隻（沒有就是 null）。已經真昏迷的也算，跟準心變色一樣。 */
+  get target() {
+    return dogUnderCrosshair(true)?.id ?? null;
+  },
+  /** 現在開槍會打中哪一隻（沒有就是 null）。已經真昏迷的不算。 */
+  get aimed() {
+    return dogUnderCrosshair(false)?.id ?? null;
+  },
+  /** 站在 (x, z) 把準心對準一隻狗。 */
+  aimAt(d: Dog, x = player.x, z = player.z) {
+    d.aimPoint(aim);
+    d.headPoint(headAt);
+    aim.lerp(headAt, 0.35);
+    player.set(x, 0, z);
+    yaw = Math.atan2(-(aim.x - x), -(aim.z - z));
+    pitch = Math.atan2(aim.y - EYE_HEIGHT, Math.hypot(aim.x - x, aim.z - z));
+  },
+  /** 從任意位置看場景；不給參數就回到玩家的眼睛。roof = false 時把屋頂掀開。 */
+  viewFrom(pos?: [number, number, number], lookAt?: [number, number, number], fov = 60, roof = true) {
+    world.house.top.visible = roof;
+    if (!pos || !lookAt) {
+      debugCamera = null;
+      world.house.top.visible = true;
+      return;
+    }
+    const c = new THREE.PerspectiveCamera(fov, camera.aspect, 0.1, 400);
+    c.position.set(...pos);
+    c.up.set(0, Math.abs(pos[0] - lookAt[0]) + Math.abs(pos[2] - lookAt[2]) < 1e-3 ? 0 : 1, Math.abs(pos[0] - lookAt[0]) + Math.abs(pos[2] - lookAt[2]) < 1e-3 ? -1 : 0);
+    c.lookAt(...lookAt);
+    debugCamera = c;
+  },
   /** 停住或恢復自動前進。 */
   pause(on = true) {
     debugPaused = on;
@@ -869,6 +992,7 @@ void loadParams().then((p) => {
     onOnset: () => {
       if (phase !== 'play') return;
       // 第一聲亮一顆，接著的第二聲亮兩顆
+      if (heardT <= 0 && params.hand) hand.cock();
       setDots(heardT > 0 ? 2 : 1);
       heardT = p.shout_double_max_gap_s + 0.1;
     },
@@ -886,8 +1010,8 @@ void loadParams().then((p) => {
       if (e.phase === 'done') setTimeout(finishCalibration, 700);
     },
   });
-  void preloadArt(world, p);
-  // 先在選單後面跑一次開局，順便預載美術
+  fillIntro();
+  // 先在選單後面跑一次開局，當作開始畫面的背景
   startRound();
   phase = 'menu';
   fireEl.style.display = 'none';

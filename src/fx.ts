@@ -188,7 +188,6 @@ export class Emotes {
   private textures = new Map<string, THREE.Texture>();
   private floating: Floating[] = [];
   private persistent = new Map<Dog, Persistent>();
-  private heads = new WeakMap<Dog, THREE.Object3D | null>();
   private tmp = new THREE.Vector3();
   enabled = true;
 
@@ -248,12 +247,8 @@ export class Emotes {
 
   /** 狗頭頂上方的世界座標。 */
   private anchor(dog: Dog, out: THREE.Vector3) {
-    let head = this.heads.get(dog);
-    if (head === undefined || (head === null && dog.hasArt)) {
-      // Crown 是頭的正中心（Head 的軸心在脖子）
-      head = dog.root.getObjectByName('artDog')?.getObjectByName('Crown') ?? null;
-      this.heads.set(dog, head);
-    }
+    // Crown 是頭的正中心（Head 的軸心在脖子）
+    const head = dog.aimHead;
     if (head) {
       head.getWorldPosition(out);
       out.y += 0.46;

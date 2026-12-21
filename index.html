@@ -35,7 +35,6 @@
   }
   button:disabled { opacity: 0.45; }
   button.ghost { color: #fff; background: rgba(255, 255, 255, 0.18); font-size: 15px; padding: 9px 18px; }
-  #loadText { font-size: 12px; opacity: 0.75; min-height: 16px; }
   #rotate { display: none; z-index: 30; background: #111; font-size: 22px; }
 
   /* ── 遊戲中的 HUD ── */
@@ -60,6 +59,19 @@
     padding: 6px 16px; border-radius: 999px; background: rgba(20, 24, 40, 0.72);
     font-size: 16px; font-weight: 700; white-space: nowrap; opacity: 0; transition: opacity 0.25s;
   }
+  /* 準心：對到狗的時候變色、放大 */
+  #cross {
+    position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px;
+    border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.85); box-sizing: border-box;
+    box-shadow: 0 0 3px rgba(0, 0, 0, 0.6), inset 0 0 3px rgba(0, 0, 0, 0.4);
+    transition: transform 0.08s, border-color 0.08s;
+  }
+  #cross::after {
+    content: ""; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px;
+    border-radius: 50%; background: #fff; box-shadow: 0 0 2px #000;
+  }
+  #cross.on { border-color: #ffb347; transform: scale(1.3); }
+  #cross.on::after { background: #ffb347; }
   /* 喊出去的衝擊波 */
   #ring {
     position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px 0 0 -20px;
@@ -103,14 +115,14 @@
   #micLevel b.loud { background: #ffb347; }
 
   /* ── 結算 ── */
-  #result { z-index: 15; gap: 6px; }
-  #result h1 { font-size: 24px; }
+  #result { z-index: 15; gap: 4px; }
+  #result h1 { font-size: 22px; }
   #rank { font-size: 15px; font-weight: 700; color: #ffcf8a; }
-  #result .score { font-size: 46px; line-height: 1; font-weight: 900; color: #ffe066; }
+  #result .score { font-size: 40px; line-height: 1; font-weight: 900; color: #ffe066; }
   #best { font-size: 12px; opacity: 0.8; }
-  #roster { display: grid; grid-template-columns: repeat(4, auto); gap: 5px 8px; margin: 2px 0; }
+  #roster { display: grid; grid-template-columns: repeat(5, auto); gap: 4px 6px; margin: 2px 0; }
   #roster span {
-    padding: 3px 9px; border-radius: 999px; font-size: 12px; white-space: nowrap;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; white-space: nowrap;
     background: rgba(255, 255, 255, 0.12);
   }
   #roster span.ko { background: rgba(124, 252, 144, 0.22); }
@@ -122,8 +134,9 @@
 <body>
 <div id="app"></div>
 <div id="hud">
-  <div id="top"><span id="time">3:00</span><span id="ko">昏迷 0/8</span><span id="score">0 分</span></div>
+  <div id="top"><span id="time">3:00</span><span id="ko">昏迷 0/20</span><span id="score">0 分</span></div>
   <div id="flash">ㄅㄧㄤˋㄅㄧㄤˋ！</div>
+  <div id="cross"></div>
   <div id="ring"></div>
   <div id="toast"></div>
   <div id="joy"><div id="knob"></div></div>
@@ -135,8 +148,7 @@
 <button id="fire">ㄅㄧㄤˋ</button>
 <div id="start" class="overlay">
   <h1>狗勾ㄅㄧㄤˋㄅㄧㄤˋ</h1>
-  <p>左手在左半邊滑動移動，右手在右半邊滑動瞄準。<br/>對著手機喊兩聲「ㄅㄧㄤˋㄅㄧㄤˋ」，視角內、距離內的狗狗就會昏迷。<br/>3 分鐘內讓 8 隻狗都真的昏迷。有 2 隻會裝昏迷，要再喊一次！</p>
-  <div id="loadText"></div>
+  <p>左手在左半邊滑動移動，右手在右半邊滑動瞄準。<br/>把準心對著狗狗，喊兩聲「ㄅㄧㄤˋㄅㄧㄤˋ」，牠就會昏迷。<br/><span id="introTime">3 分鐘</span>內讓 <span id="introDogs">20</span> 隻狗都真的昏迷。有 <span id="introFakes">5</span> 隻會裝昏迷，要再喊一次才算。</p>
   <button id="btnMic">開麥克風開始</button>
   <button id="btnNoMic" class="ghost">不用麥克風，用按鈕玩</button>
 </div>

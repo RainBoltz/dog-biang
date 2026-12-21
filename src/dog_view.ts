@@ -1,6 +1,4 @@
 import * as THREE from 'three';
-import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Params } from './config';
 import type { Dog, DogState } from './dog';
 import {
@@ -15,226 +13,23 @@ import {
   type FallStyle,
   type FidgetKind,
 } from './dog_clips';
-import { buildCurtain, buildDog, lookFor, PROP_CLIPS, RIG, setDownFace, type DogRig, type PropName } from './dog_model';
-import { lowSurfaces, type Collider, type Surface, type World } from './world';
-
-const artParam = new URLSearchParams(location.search).get('art');
-/** 預設就是美術版。?art=0 退回舊的方塊場景和方塊狗。 */
-export const ART_ENABLED = artParam !== '0';
-/** ?art=1：強制這一局出現曬太陽、聽音樂、躲貓貓，方便檢查。 */
-export const ART_SHOWCASE = artParam === '1';
-
-// ── 載入 ────────────────────────────────────────────────
-
-/** 要下載的只有場景。狗的模型和動作都是程式產生的（dog_model.ts、dog_clips.ts）。 */
-const SCENE_FILE = 'house_scene';
-const ALL_FILES = [SCENE_FILE];
-
-/** 載入進度，給開始畫面顯示。 */
-export const artStatus = {
-  loaded: 0,
-  total: ART_ENABLED ? ALL_FILES.length : 0,
-  /** 載入結束（不管成功或失敗）。 */
-  ready: !ART_ENABLED,
-  sceneOk: false,
-  dogsOk: false,
-};
-
-const loader = new GLTFLoader();
-const gltfCache = new Map<string, Promise<GLTF>>();
-
-function loadGltf(name: string) {
-  let p = gltfCache.get(name);
-  if (!p) {
-    p = loader.loadAsync('./models/' + name + '.glb').then((g) => {
-      artStatus.loaded++;
-      return g;
-    });
-    gltfCache.set(name, p);
-  }
-  return p;
-}
-
-// ── 場景與碰撞 ───────────────────────────────────────────
-
-/** 只有名稱符合這個規則的網格才變成實心碰撞。 */
-const SOLID_RE =
-  /^(N|W|S\d*|E\d*|D\d*|H\d*|BedDiv|LivDiv|Counter[AB]|Fridge|Tub|ToiletBase|ToiletTank|SinkCab|DoubleBed|Headboard|Wardrobe|SingleBed|Bookshelf\w*|Desk|Sofa|SofaArm[LR]|SofaBack|TVStand|Suitcase|DogHouse|Trunk|LoungeSeat|LoungeBack|ChairSeat|ChairBack|LampPole|Pole[AB]|MailPost|Nightstand|GuestNight|GuestHead|Coffee|YardTable)$/;
-const FENCE_RE = /^(Pk|Py|Rail)/;
-/** 狗踩得上去的家具頂面（比碰撞盒本身高一點的軟墊）。 */
-const SURFACE_RE = /^(Mattress|GuestMattress|GuestBlanket|SofaSeatCush\d|LoungeCushion|ToiletLid)$/;
-/** 不參與合併、要單獨控制的網格。 */
-const KEEP_RE = /^TVScreen$/;
-
-/** 依翻轉後的美術場景重建碰撞盒。 */
-function buildColliders(root: THREE.Object3D): Collider[] {
-  root.updateMatrixWorld(true);
-  const out: Collider[] = [];
-  const fence = { minX: 1e9, maxX: -1e9, minZ: 1e9, maxZ: -1e9 };
-  let fenceParts = 0;
-  root.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    const box = new THREE.Box3().setFromObject(mesh);
-    const minZ = box.min.z;
-    const maxZ = box.max.z;
-    if (FENCE_RE.test(mesh.name)) {
-      fence.minX = Math.min(fence.minX, box.min.x);
-      fence.maxX = Math.max(fence.maxX, box.max.x);
-      fence.minZ = Math.min(fence.minZ, minZ);
-      fence.maxZ = Math.max(fence.maxZ, maxZ);
-      fenceParts++;
-      return;
-    }
-    // 高度低於 0.25 m 的網格不當碰撞
-    if (!SOLID_RE.test(mesh.name) || box.max.y < 0.25) return;
-    let maxX = box.max.x;
-    // 舊保護：書櫃外側如果伸進東側門口（z -1 到 2），把碰撞補到牆外側，
-    // 免得玩家停在牆的厚度裡。v4 的書櫃不到門口，這段不會生效。
-    if (/^Bookshelf/.test(mesh.name) && maxX > 5.4 && maxX < 6.14 && maxZ > -1 && minZ < 2) maxX = 6.14;
-    out.push({ minX: box.min.x, maxX, minZ, maxZ, h: box.max.y });
-  });
-  if (fenceParts) {
-    // 圍籬合成四條邊，厚 0.12 m、高 1.15 m
-    const t = 0.12;
-    const h = 1.15;
-    out.push({ minX: fence.minX, maxX: fence.maxX, minZ: fence.minZ, maxZ: fence.minZ + t, h });
-    out.push({ minX: fence.minX, maxX: fence.maxX, minZ: fence.maxZ - t, maxZ: fence.maxZ, h });
-    out.push({ minX: fence.minX, maxX: fence.minX + t, minZ: fence.minZ, maxZ: fence.maxZ, h });
-    out.push({ minX: fence.maxX - t, maxX: fence.maxX, minZ: fence.minZ, maxZ: fence.maxZ, h });
-  }
-  return out;
-}
-
-/** 狗踩得上去的平面：矮的碰撞盒，加上床墊、坐墊這些比較高的軟墊。 */
-function buildSurfaces(root: THREE.Object3D, colliders: Collider[]): Surface[] {
-  const out = lowSurfaces(colliders);
-  root.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || !SURFACE_RE.test(mesh.name)) return;
-    const box = new THREE.Box3().setFromObject(mesh);
-    out.push({ minX: box.min.x, maxX: box.max.x, minZ: box.min.z, maxZ: box.max.z, y: box.max.y });
-  });
-  return out;
-}
+import { buildDog, lookFor, PROP_CLIPS, RIG, setDownFace, type DogRig, type PropName } from './dog_model';
+import type { World } from './world';
 
 /**
- * 場景有一千三百多個獨立網格（每片磁磚、每根圍籬都是一個），手機上 draw call 太多。
- * 碰撞建完之後，把同材質的靜態網格合併成一個，畫面不變。
+ * 狗看起來的樣子：幫每隻狗（dog.ts 的邏輯）接上模型（dog_model.ts）和動作（dog_clips.ts），
+ * 每一幀依牠的狀態切換動作、表情和道具。
  */
-function mergeStatic(root: THREE.Object3D) {
-  root.updateMatrixWorld(true);
-  const toRoot = root.matrixWorld.clone().invert();
-  const groups = new Map<THREE.Material, THREE.BufferGeometry[]>();
-  const merged: THREE.Mesh[] = [];
-  root.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || KEEP_RE.test(mesh.name) || Array.isArray(mesh.material)) return;
-    const rel = new THREE.Matrix4().multiplyMatrices(toRoot, mesh.matrixWorld);
-    const geo = mesh.geometry.clone();
-    for (const name of Object.keys(geo.attributes)) {
-      if (name !== 'position' && name !== 'normal') geo.deleteAttribute(name);
-    }
-    if (!geo.attributes.normal) geo.computeVertexNormals();
-    geo.applyMatrix4(rel);
-    if (rel.determinant() < 0 && geo.index) {
-      // 鏡射過的物件：把三角形的繞向翻回來
-      const idx = geo.index.array;
-      for (let i = 0; i < idx.length; i += 3) {
-        const t = idx[i];
-        idx[i] = idx[i + 2];
-        idx[i + 2] = t;
-      }
-    }
-    let list = groups.get(mesh.material);
-    if (!list) groups.set(mesh.material, (list = []));
-    list.push(geo);
-    merged.push(mesh);
-  });
-  for (const [material, geos] of groups) {
-    const allIndexed = geos.every((g) => g.index);
-    const input = allIndexed ? geos : geos.map((g) => (g.index ? g.toNonIndexed() : g));
-    const geo = mergeGeometries(input, false);
-    if (!geo) continue;
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.name = 'merged_' + material.name;
-    root.add(mesh);
-    for (const g of geos) g.dispose();
-  }
-  for (const mesh of merged) mesh.removeFromParent();
-}
 
-let tvScreen: THREE.Mesh | null = null;
-let tvMaterial: THREE.MeshStandardMaterial | null = null;
-
-async function setupScene(world: World, params: Params) {
-  const scene = (await loadGltf(SCENE_FILE)).scene;
-  scene.name = 'artScene';
-  // 場景 glb 的 z 軸和遊戲相反
-  scene.scale.z = -1;
-  scene.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (mesh.isMesh) {
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const m of mats) m.side = THREE.DoubleSide;
-    }
-  });
-  world.group.visible = false;
-  world.scene.add(scene);
-
-  const colliders = buildColliders(scene);
-  if (colliders.length) {
-    world.colliders.splice(0, world.colliders.length, ...colliders);
-    world.surfaces = buildSurfaces(scene, colliders);
-  }
-  (window as unknown as { __artColliders: Collider[] }).__artColliders = world.colliders;
-
-  const screen = scene.getObjectByName('TVScreen') as THREE.Mesh | undefined;
-  if (screen?.isMesh) {
-    tvScreen = screen;
-    tvMaterial = (screen.material as THREE.MeshStandardMaterial).clone();
-    screen.material = tvMaterial;
-  }
-
-  if (params.merge_scene_meshes) mergeStatic(scene);
-
-  // glb 的顏色是粉彩色，用原本的燈光強度會偏灰；整體調亮一點
-  if (params.art_light_scale !== 1) {
-    for (const o of world.scene.children) {
-      const light = o as THREE.Light;
-      if (light.isLight) light.intensity *= params.art_light_scale;
-    }
-  }
-}
-
-// ── 狗的模型與動畫 ───────────────────────────────────────
+// ── 動作庫 ──────────────────────────────────────────────
 
 let clipLibrary: Map<string, THREE.AnimationClip> | null = null;
 let fidgetLibrary: Map<FidgetKind, THREE.AnimationClip> | null = null;
+let tvMaterial: THREE.MeshBasicMaterial | null = null;
 
-let preload: Promise<void> | null = null;
-
-/** 載入美術場景、準備狗的動作。只會真的跑一次。 */
-export function preloadArt(world: World, params: Params) {
-  if (!ART_ENABLED) return Promise.resolve();
-  preload ??= (async () => {
-    // 場景和狗各自失敗不互相影響
-    try {
-      clipLibrary = buildClips();
-      fidgetLibrary = buildFidgetClips();
-      artStatus.dogsOk = true;
-    } catch (err) {
-      console.warn('art dogs failed', err);
-    }
-    try {
-      await setupScene(world, params);
-      artStatus.sceneOk = true;
-    } catch (err) {
-      console.warn('art scene failed', err);
-    }
-    artStatus.ready = true;
-  })();
-  return preload;
+function ensureClips() {
+  clipLibrary ??= buildClips();
+  fidgetLibrary ??= buildFidgetClips();
 }
 
 type Phase = '' | 'enter' | 'loop' | 'exit';
@@ -272,7 +67,6 @@ interface ArtDog {
 
 const entries: ArtDog[] = [];
 const byDog = new WeakMap<Dog, ArtDog>();
-let generation = 0;
 let fidgetInterval: [number, number] = [8, 15];
 
 /** 給其他模組掛的事件。 */
@@ -281,24 +75,13 @@ export const artEvents = {
   onFidget: (_dog: Dog, _kind: FidgetKind) => {},
 };
 
-/** 每一局開始時呼叫：幫這一局的狗換上美術模型。 */
-export async function attachDogs(world: World, dogs: Dog[], params: Params) {
-  if (!ART_ENABLED) return;
-  const gen = ++generation;
+/** 每一局開始時呼叫：幫這一局的狗接上模型。 */
+export function attachDogs(world: World, dogs: Dog[], params: Params) {
+  ensureClips();
   entries.length = 0;
-  for (const p of roundProps) p.removeFromParent();
-  roundProps.length = 0;
   fidgetInterval = params.idle_action_interval_s;
-  await preloadArt(world, params);
-  // 等載入的時候又開了新的一局：這一批狗已經不在場上了
-  if (gen !== generation || !artStatus.dogsOk) return;
-  dogs.forEach((dog, index) => {
-    try {
-      attachDog(dog, index);
-    } catch (err) {
-      console.warn('art dog failed', err);
-    }
-  });
+  tvMaterial = world.house.tvScreen.material as THREE.MeshBasicMaterial;
+  dogs.forEach((dog, index) => attachDog(dog, index));
 }
 
 let shadowGeo: THREE.BufferGeometry | null = null;
@@ -316,22 +99,11 @@ function makeShadow() {
 
 function attachDog(dog: Dog, index: number) {
   const rig = buildDog(lookFor(dog.activity, index), dog.activity);
-  dog.body.visible = false;
-  dog.hasArt = true;
   dog.root.add(rig.root);
-  keepOrHideBlockProp(dog);
   const shadow = makeShadow();
   dog.root.add(shadow);
-
-  // 躲貓貓的窗簾留在活動點，不跟著狗跑
-  const scene = dog.root.parent;
-  if (dog.activity === 'peek' && scene) {
-    const curtain = buildCurtain();
-    curtain.position.copy(dog.home);
-    curtain.rotation.y = dog.facing;
-    scene.add(curtain);
-    roundProps.push(curtain);
-  }
+  dog.aimBody = rig.belly;
+  dog.aimHead = rig.crown;
 
   // 只綁這隻狗用得到的動作（別的活動的道具牠身上沒有）
   const mixer = new THREE.AnimationMixer(rig.root);
@@ -379,31 +151,6 @@ function attachDog(dog: Dog, index: number) {
   };
   entries.push(e);
   byDog.set(dog, e);
-}
-
-/** 這一局留在場上、不跟著狗移動的東西（玩具球、院子裡的狗窩墊、躲貓貓的窗簾）。 */
-const roundProps: THREE.Object3D[] = [];
-
-/**
- * 方塊狗的活動道具。美術狗自己有書、鍋鏟這些，所以大多藏起來；
- * 玩具球和院子裡睡覺用的墊子留在原地當擺設（不跟著狗跑）。
- */
-function keepOrHideBlockProp(dog: Dog) {
-  const prop = dog.prop;
-  if (!prop) return;
-  dog.prop = null;
-  const onGround = dog.world.surfaceY(dog.pos.x, dog.pos.z) === 0;
-  if (dog.activity === 'toy' || (dog.activity === 'sleep' && onGround)) {
-    dog.root.updateMatrixWorld(true);
-    const scene = dog.root.parent;
-    if (scene) {
-      scene.attach(prop);
-      prop.visible = true;
-      roundProps.push(prop);
-      return;
-    }
-  }
-  prop.visible = false;
 }
 
 interface ActivityClips {
@@ -481,7 +228,6 @@ function playFidget(e: ArtDog) {
 
 /** 依狗的狀態切換動畫。每一幀呼叫。 */
 export function updateArt(dt: number) {
-  if (!ART_ENABLED) return;
   let tvWatched = false;
   for (const e of entries) {
     updateDog(e, dt);
@@ -695,33 +441,26 @@ function updateProps(e: ArtDog) {
 
 let tvT = 0;
 let tvHue = 0.55;
-const tvBase = new THREE.Color();
-let tvBaseSaved = false;
+const TV_OFF = new THREE.Color('#1d2230');
 
 /** 有狗在看電視時，螢幕會閃。 */
 function updateTv(dt: number, watched: boolean) {
-  if (!tvMaterial || !tvScreen) return;
-  if (!tvBaseSaved) {
-    tvBase.copy(tvMaterial.color);
-    tvBaseSaved = true;
-  }
+  if (!tvMaterial) return;
   if (!watched) {
-    tvMaterial.emissive.setRGB(0, 0, 0);
-    tvMaterial.color.copy(tvBase);
+    tvMaterial.color.copy(TV_OFF);
     return;
   }
   tvT -= dt;
   if (tvT <= 0) {
     tvT = 0.18 + Math.random() * 0.5;
     tvHue = (tvHue + 0.13 + Math.random() * 0.4) % 1;
-    tvMaterial.color.setHSL(tvHue, 0.55, 0.55);
-    tvMaterial.emissive.setHSL(tvHue, 0.7, 0.32);
+    tvMaterial.color.setHSL(tvHue, 0.6, 0.6);
   }
 }
 
 // ── 給其他模組查詢 ───────────────────────────────────────
 
-/** 這隻狗現在在播哪個動作。沒有美術模型時回傳 null。 */
+/** 這隻狗現在在播哪個動作。 */
 export function artClipOf(dog: Dog): { clip: string; phase: Phase; time: number } | null {
   const e = byDog.get(dog);
   if (!e) return null;
